@@ -30,3 +30,13 @@
 @media (prefers-reduced-motion: reduce) {
   .cv-fade, .cv-pulse, .cv-pop { animation: none; }
 }
+
+/* Slide-over drawer (Triage Inbox). */
+@keyframes cv-drawer {
+  from { transform: translateX(24px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+.cv-drawer[open] { animation: cv-drawer 200ms ease-out both; }
+@media (prefers-reduced-motion: reduce) {
+  .cv-drawer[open] { animation: none; }
+}

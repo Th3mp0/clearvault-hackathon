@@ -17,6 +17,7 @@ import { decide } from './ProofLab/decision';
 import { certificateToJson, issueCertificate } from './ProofLab/certificate';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useLang } from '../i18n';
+import type { PitchSubmission } from '../types';
 
 export async function verifyAudioAndComputeProof(
     input: AudioVerificationInput,
@@ -185,13 +186,63 @@ function setInputFiles(form: HTMLFormElement, name: string, files: File[]) {
 
 type Props = {
     reviewer?: string;
-    trackTitle?: string;
+    track?: PitchSubmission | null;
     defaultDaw?: string;
     onResult?: (result: AudioVerificationResult) => void;
+    onSendToEscrow?: () => void;
 };
 
+// The verifier reports 6 internal stages; the UI groups them into the 4 steps people care about.
+const DISPLAY_STEP = [0, 1, 1, 2, 2, 3];
+
+// Estimate shown on the certificate: the AI score is simulated, so the formula is stated next to it.
+const humanScore = (r: AudioVerificationResult) =>
+    Math.max(0, Math.min(100, 100 - (r.aiDetection?.trackScore ?? 0) - 5 * r.evidenceGaps.length));
+
+function downloadBlob(blob: Blob, name: string) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    a.click();
+    // The download has started synchronously; the URL is no longer needed.
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+// C2PA-shaped JSON-LD content credentials (unsigned: a signing service would wrap this in a COSE claim).
+function c2paManifest(r: AudioVerificationResult, track?: PitchSubmission | null) {
+    return {
+        '@context': { c2pa: 'https://c2pa.org/specifications/', schema: 'https://schema.org/' },
+        claim_generator: 'ClearVault Proof Lab/1.0',
+        title: track?.title ?? 'Untitled',
+        format: 'audio/wav',
+        instance_id: `xmp:iid:${r.certificate.certificateId}`,
+        assertions: [
+            {
+                label: 'stds.schema-org.CreativeWork',
+                data: {
+                    '@context': 'https://schema.org',
+                    '@type': 'MusicRecording',
+                    name: track?.title,
+                    author: [{ '@type': 'Person', name: track?.creatorName }],
+                    identifier: r.certificate.certificateId,
+                },
+            },
+            {
+                label: 'c2pa.actions',
+                data: { actions: [{ action: 'c2pa.created', digitalSourceType: r.verdict === 'verified' ? 'http://cv.iptc.org/newscodes/digitalsourcetype/humanEdits' : 'http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia' }] },
+            },
+            { label: 'c2pa.hash.data', data: { alg: 'sha256', hash: r.masteredSha256Hash, name: 'jumbf manifest' } },
+            { label: 'clearvault.proof', data: { verdict: r.verdict, humanAuthorshipScore: humanScore(r), evidenceGaps: r.evidenceGaps, nullTest: r.nullTest?.verdict, daw: r.dawProject?.detectedDaw ?? null } },
+        ],
+    };
+}
+
+const escapeHtml = (v: string) => v.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+
 // Ecranul Proof Lab: colectează dovezile și le trece prin verifyAudioAndComputeProof. `reviewer` doar pentru conturile Label.
-export default function CastingAndProofLab({ reviewer, trackTitle, defaultDaw = '', onResult }: Props) {
+export default function CastingAndProofLab({ reviewer, track, defaultDaw = '', onResult, onSendToEscrow }: Props) {
+    const trackTitle = track?.title;
     const { t } = useLang();
     const formRef = useRef<HTMLFormElement>(null);
     const runId = useRef(0);
@@ -201,6 +252,9 @@ export default function CastingAndProofLab({ reviewer, trackTitle, defaultDaw = 
     const [error, setError] = useState<string | null>(null);
     const [result, setResult] = useState<AudioVerificationResult | null>(null);
     const [certUrl, setCertUrl] = useState<string | null>(null);
+    const [copied, setCopied] = useState(false);
+    const copyTimer = useRef<number | undefined>(undefined);
+    useEffect(() => () => window.clearTimeout(copyTimer.current), []);
 
     // Revocă URL-ul vechi al certificatului la înlocuire și la unmount.
     useEffect(() => () => {
@@ -374,8 +428,9 @@ export default function CastingAndProofLab({ reviewer, trackTitle, defaultDaw = 
                         <h3 className="text-sm font-semibold text-white">{t.plWhatYouGet}</h3>
                         <ol className="mt-3 space-y-2">
                             {t.plSteps.map((label, i) => {
-                                const done = busy && i < step;
-                                const active = busy && i === step;
+                                const shown = step < 0 ? -1 : DISPLAY_STEP[step];
+                                const done = busy && i < shown;
+                                const active = busy && i === shown;
                                 return (
                                     <li key={label} className="flex items-center gap-3 text-sm">
                                         <span
@@ -398,6 +453,23 @@ export default function CastingAndProofLab({ reviewer, trackTitle, defaultDaw = 
                     </div>
                 ) : (
                     <div className="cv-fade space-y-5">
+                        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.08] pb-4">
+                            <div className="min-w-0">
+                                <p className="text-[11px] font-semibold tracking-wider text-zinc-500 uppercase">{t.plCertTitle}</p>
+                                <p className="mt-0.5 font-mono text-sm text-zinc-200 tabular-nums">{result.certificate.certificateId}</p>
+                                {track && (
+                                    <p className="mt-1 text-sm text-zinc-300">
+                                        <span className="font-semibold text-white">{track.title}</span> · {track.creatorName} · {track.entityType === 'INDIVIDUAL' ? 'PF' : track.entityType}
+                                    </p>
+                                )}
+                            </div>
+                            <div className="text-right" title={t.plHumanScoreNote}>
+                                <p className="text-[11px] text-zinc-500">{t.plHumanScore}</p>
+                                <p className={`font-mono text-3xl font-bold tabular-nums ${humanScore(result) >= 80 ? 'text-emerald-300' : humanScore(result) >= 50 ? 'text-amber-300' : 'text-red-300'}`}>
+                                    {humanScore(result)}<span className="text-base text-zinc-500">/100</span>
+                                </p>
+                            </div>
+                        </div>
                         <div className="flex flex-wrap items-center gap-3">
                             <span className={`rounded-full border px-3 py-1 text-sm font-semibold ${VERDICT_STYLE[result.verdict]}`}>
                                 {verdictLabel[result.verdict]}
@@ -425,6 +497,32 @@ export default function CastingAndProofLab({ reviewer, trackTitle, defaultDaw = 
                             ))}
                         </dl>
 
+                        <div className="grid gap-4 sm:grid-cols-2">
+                            <div>
+                                <p className="text-xs text-zinc-500">{t.plChecklist}</p>
+                                <ul className="mt-1.5 space-y-1 text-sm">
+                                    {[
+                                        [(result.nullTest?.stems.length ?? 0) >= 4, t.plCheckStems(result.nullTest?.stems.length ?? 0)],
+                                        [result.nullTest?.verdict === 'strong' || result.nullTest?.verdict === 'partial', t.plCheckNull],
+                                        [!!result.dawProject?.structureValid, t.plCheckDaw],
+                                        [result.c2paVerified, t.plCheckC2pa],
+                                        [!!result.timestamp, t.plCheckKyc],
+                                    ].map(([ok, label]) => (
+                                        <li key={String(label)} className={`flex items-center gap-2 tabular-nums ${ok ? 'text-emerald-300' : 'text-zinc-500'}`}>
+                                            <span aria-hidden className="w-4 text-center">{ok ? '✓' : '–'}</span>
+                                            {label}
+                                        </li>
+                                    ))}
+                                </ul>
+                            </div>
+                            {track && (
+                                <div>
+                                    <p className="text-xs text-zinc-500">{t.plSplits}</p>
+                                    <p className="mt-1.5 text-sm text-zinc-300 tabular-nums">{t.plSplitsValue(track.splitPercent)}</p>
+                                </div>
+                            )}
+                        </div>
+
                         <ul className="space-y-1.5">
                             {reasons.map((r, i) => (
                                 <li key={`${r.code}-${i}`} className="flex items-start gap-2 text-sm text-zinc-300">
@@ -437,11 +535,67 @@ export default function CastingAndProofLab({ reviewer, trackTitle, defaultDaw = 
                         </ul>
 
                         <div className="flex flex-wrap items-center gap-3 border-t border-white/[0.08] pt-4">
-                            <span className="font-mono text-xs text-zinc-400">{result.certificate?.certificateId}</span>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    void navigator.clipboard?.writeText(result.masteredSha256Hash).then(() => {
+                                        setCopied(true);
+                                        window.clearTimeout(copyTimer.current);
+                                        copyTimer.current = window.setTimeout(() => setCopied(false), 1800);
+                                    });
+                                }}
+                                className={`${GHOST} ${copied ? 'border-emerald-400/40 text-emerald-300' : ''}`}
+                            >
+                                {copied ? t.plCopied : t.plCopyHash}
+                            </button>
                             {certUrl && (
                                 <a href={certUrl} download={`${result.certificate.certificateId}.json`} className={GHOST}>
                                     {t.plDownload}
                                 </a>
+                            )}
+                            <button
+                                type="button"
+                                className={GHOST}
+                                onClick={() => {
+                                    const rows: [string, string][] = [
+                                        ['Certificate ID', result.certificate.certificateId],
+                                        ['Track', track ? `${track.title} — ${track.creatorName} (${track.entityType})` : '—'],
+                                        ['Status', verdictLabel[result.verdict]],
+                                        [t.plHumanScore, `${humanScore(result)}/100`],
+                                        ['SHA-256 master', result.masteredSha256Hash],
+                                        ['SHA-256 demo', result.originalSha256Hash],
+                                        [t.plNullTest, result.nullTest?.verdict ?? '—'],
+                                        [t.plDawProject, result.dawProject?.details ?? t.plMissingVal],
+                                        [t.plTimestamp, result.timestamp?.entryDigest ?? t.plNoKyc],
+                                    ];
+                                    const html = `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(result.certificate.certificateId)}</title><style>body{font:14px/1.5 system-ui,sans-serif;max-width:720px;margin:40px auto;color:#18181b}h1{font-size:20px;margin:0 0 4px}td{padding:6px 8px;border-bottom:1px solid #e4e4e7;vertical-align:top}td:first-child{color:#71717a;width:180px}code{font:12px ui-monospace,monospace;word-break:break-all}</style></head><body><h1>${escapeHtml(t.plCertTitle)}</h1><p>Issued ${new Date().toLocaleString()}</p><table>${rows.map(([k, v]) => `<tr><td>${escapeHtml(k)}</td><td><code>${escapeHtml(v)}</code></td></tr>`).join('')}</table><script>window.print()</script></body></html>`;
+                                    downloadBlob(new Blob([html], { type: 'text/html' }), `${result.certificate.certificateId}-receipt.html`);
+                                }}
+                            >
+                                {t.plReceipt}
+                            </button>
+                            <button
+                                type="button"
+                                className={GHOST}
+                                onClick={() =>
+                                    downloadBlob(
+                                        new Blob([JSON.stringify(c2paManifest(result, track), null, 2)], { type: 'application/ld+json' }),
+                                        `${result.certificate.certificateId}.c2pa.jsonld`,
+                                    )
+                                }
+                            >
+                                {t.plManifest}
+                            </button>
+                            {onSendToEscrow && track && (
+                                <button
+                                    type="button"
+                                    disabled={result.verdict === 'quarantined'}
+                                    title={result.verdict === 'quarantined' ? t.plSendBlocked : undefined}
+                                    onClick={onSendToEscrow}
+                                    className={`${BTN} ml-auto`}
+                                >
+                                    {t.plSendEscrow}
+                                </button>
                             )}
                             {canLift && (
                                 <button

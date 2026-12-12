@@ -1,9 +1,10 @@
-import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type MouseEvent, type ReactNode } from 'react';
+import { createContext, lazy, Suspense, useContext, useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { Bell, Briefcase, Building2, Columns2, Disc3, FlaskConical, Mic, Pause, Play, Plus, Settings, Upload, X } from 'lucide-react';
-import AudioEngineAndTracer, { transport, type WatermarkPrefs } from './components/AudioEngineAndTracer';
+import AudioEngineAndTracer, { registerStemFiles, transport, type WatermarkPrefs } from './components/AudioEngineAndTracer';
 import type { AudioVerificationResult } from './components/ProofLab/interfaces';
 import type { CastingBrief, PitchSubmission, StemTrack, UserRole } from './types';
 import { setLang, useLang } from './i18n';
+import SampleForensicsPanel, { DecisionControls, clearanceStatus, useForensicStrings, type AuditEntry, type ForensicRecord } from './components/SampleForensicsPanel';
 
 // The two heavy modules load on first visit, keeping them out of the initial bundle.
 const CastingAndProofLab = lazy(() => import('./components/CastingAndProofLab'));
@@ -12,13 +13,15 @@ const DealEscrowAndLegal = lazy(() => import('./components/DealEscrowAndLegal'))
 type T = ReturnType<typeof useLang>['t'];
 type View = 'catalog' | 'casting' | 'deals';
 type Entity = PitchSubmission['entityType'];
-type Sort = 'priority' | 'newest' | 'budget';
+type Sort = 'priority' | 'newest' | 'budget' | 'bpm';
 type Regime = 'micro' | 'profit' | 'norm' | 'individual';
-type Prefs = { layout: 'cards' | 'compact'; sort: Sort; autoFlag: boolean; defaultDaw: string; defaultSplit: number; wm: WatermarkPrefs };
+type Prefs = { layout: 'cards' | 'compact'; sort: Sort; autoFlag: boolean; quarantineBelow: number; defaultDaw: string; defaultSplit: number; wm: WatermarkPrefs };
 type Account = { name: string; role: UserRole; entity: Entity; taxId: string; regime: Regime; prefs: Prefs };
 type RowAction = { label: string; view: View };
 type EventKind = 'upload' | 'quarantine' | 'review' | 'verified' | 'sealed';
-type VaultEvent = { id: string; kind: EventKind; pitchId: string; title: string; who: string; at: number; read: boolean };
+// `resolved`: a review/quarantine item that was triaged (approved or re-quarantined) and left the queue.
+// `note`: what the reviewer asked for (e.g. a missing licence certificate); the artist sees it in their inbox.
+type VaultEvent = { id: string; kind: EventKind; pitchId: string; title: string; who: string; at: number; read: boolean; resolved?: boolean; note?: string; sample?: boolean };
 type Tag = 'shortlist' | 'aiReview' | 'syncReady';
 type Review = {
   tags: Record<string, Tag[]>;
@@ -32,9 +35,66 @@ type Review = {
 const ROLE_BADGE: Record<UserRole, string> = { LABEL_AR: 'LABEL', CREATOR_B2B: 'ARTIST' };
 const entityLabel = (t: T, e: Entity) => (e === 'INDIVIDUAL' ? t.entityPF : e);
 const DEFAULT_WM: WatermarkPrefs = { intervalS: 4, level: 0.12, recipient: '' };
-const DEFAULT_PREFS: Prefs = { layout: 'cards', sort: 'priority', autoFlag: true, defaultDaw: '', defaultSplit: 50, wm: DEFAULT_WM };
+const DEFAULT_PREFS: Prefs = { layout: 'cards', sort: 'priority', autoFlag: true, quarantineBelow: 80, defaultDaw: '', defaultSplit: 50, wm: DEFAULT_WM };
+const DAWS = ['Ableton Live 12', 'FL Studio 21', 'Logic Pro', 'REAPER', 'Pro Tools', 'Cubase', 'Studio One'];
+
+// Artist upload package: kept beside PitchSubmission (types.ts is frozen), keyed by pitch id.
+type StemName = StemTrack['name'];
+const STEM_NAMES: StemName[] = ['Drums', 'Bass', 'Vocals', 'Synth'];
+// `url` is a session object URL; it is stripped when saved, so a reload keeps names and sizes only.
+type FileRef = { name: string; size: number; url?: string };
+type UploadPackage = { raw: FileRef; master: FileRef; daw: string; project: FileRef; stems: FileRef[]; lyrics: 'original' | 'licensed'; lyricsProof?: FileRef };
+type PitchUpload = { title: string; bpm: number; raw: File; master: File; daw: string; project: File; stems: File[]; lyricsProof: File | null };
+const PackagesCtx = createContext<Record<string, UploadPackage>>({});
+const ForensicsCtx = createContext<Record<string, ForensicRecord>>({});
+const ACCEPT = { audio: '.wav,.aiff,.flac,.mp3', stem: '.wav,.aiff,.mp3', daw: '.als,.flp,.logicx,.rpp,.ptx,.cpr,.song,.zip', proof: '.pdf,.png,.jpg,.jpeg,.webp' };
+const fitsAccept = (f: File, accept: string) => accept.split(',').some((ext) => f.name.toLowerCase().endsWith(ext));
+const fmtSize = (n: number) => (n >= 1_048_576 ? `${(n / 1_048_576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+// Multi-select fills the slot a filename names (kick.wav → Drums), else the first free one; the rest are extras.
+const STEM_HINT = [/drum|kick|snare|perc|beat/i, /bass|sub/i, /voc|vox|lead|sing/i, /synth|pad|key|chord|arp/i];
+function assignStems(slots: (File | null)[], extra: File[], files: File[]) {
+  const next = [...slots];
+  const rest = [...extra];
+  for (const f of files) {
+    const hinted = STEM_HINT.findIndex((r) => r.test(f.name));
+    const i = hinted >= 0 && !next[hinted] ? hinted : next.findIndex((x) => !x);
+    if (i >= 0) next[i] = f;
+    else rest.push(f);
+  }
+  return { slots: next, extra: rest };
+}
 const WM_LEVELS = [0.06, 0.12, 0.2] as const;
 const TAGS: Tag[] = ['shortlist', 'aiReview', 'syncReady'];
+
+// Sonic Mood: a brief's palette, inherited by every pitch sent to it. Colors live only in this badge.
+type Mood = 'tape' | 'brass' | 'synth' | 'acoustic';
+const MOODS: Record<Mood, { label: string; color: string; wave: string }> = {
+  tape: { label: 'Analog Tape', color: '#D97706', wave: 'M0 6 Q3 1 6 6 T12 6 T18 6 T24 6' },
+  brass: { label: 'Cine Brass', color: '#E11D48', wave: 'M0 10 L4 2 L8 10 L12 2 L16 10 L20 2 L24 10' },
+  synth: { label: 'Midnight Synth', color: '#6366F1', wave: 'M0 10 V2 H6 V10 H12 V2 H18 V10 H24' },
+  acoustic: { label: 'Acoustic Stem', color: '#0D9488', wave: 'M0 6 C4 0 8 12 12 6 S20 0 24 6' },
+};
+const moodOf = (genre: string): Mood =>
+  /synth|electro|wave|techno|house/i.test(genre)
+    ? 'synth'
+    : /cinema|trailer|orchestr|brass|epic|score/i.test(genre)
+      ? 'brass'
+      : /acoustic|folk|indie|ambient|piano|guitar/i.test(genre)
+        ? 'acoustic'
+        : 'tape';
+
+type Clearance = 'verified' | 'proof' | 'review' | 'quarantine';
+const clearanceOf = (s: PitchSubmission, proof = false): Clearance =>
+  s.isAiQuarantined ? 'quarantine' : s.c2paVerified ? 'verified' : proof ? 'proof' : 'review';
+// 3 points off per BPM away from the brief's target tempo.
+const briefMatch = (s: PitchSubmission, brief?: CastingBrief) =>
+  brief ? Math.max(0, Math.min(100, Math.round(100 - 3 * Math.abs(s.bpm - brief.targetBpm)))) : null;
+const CLEARANCE_TONE: Record<Clearance, string> = {
+  verified: 'text-emerald-400',
+  proof: 'text-teal-300',
+  review: 'text-amber-300',
+  quarantine: 'text-rose-400',
+};
 
 // Strings added after i18n.ts was frozen for this change; same RO/EN switch.
 const EXTRA = {
@@ -62,6 +122,70 @@ const EXTRA = {
     wmLevel: 'Intensitate puls',
     wmLevels: ['Discret', 'Mediu', 'Puternic'],
     wmRecipient: 'Destinatar copie audiție (pentru Leak Tracer)',
+    sortBpm: 'BPM',
+    totalUploads: 'Total încărcări',
+    search: 'Caută titlu, artist, brief…',
+    allMoods: 'Toate mood-urile',
+    match: (m: number | null, c: Clearance, stems: number, daw = false) =>
+      c === 'quarantine'
+        ? 'Carantină AI · suspiciune de clonare vocală'
+        : `${m === null ? '' : `${m}% potrivire brief · `}${c === 'verified' ? `C2PA verificat + ${stems} stem-uri gata` : c === 'proof' ? `Proof verificat (fără C2PA) + ${stems} stem-uri` : daw ? 'Necesită review · rulează Proof Lab pe pachet' : 'Necesită review · lipsește dovada DAW'}`,
+    approve: 'Aprobă',
+    quarantine: 'Carantină',
+    approved: (t: string) => `„${t}” aprobat`,
+    quarantined: (t: string) => `„${t}” trimis în carantină`,
+    sentToEscrow: (t: string) => `„${t}” a fost trimis în Deal Escrow`,
+    dealSealed: (t: string) => `Contract sigilat pentru „${t}”`,
+    demoLoaded: 'Scenariul demo a fost încărcat',
+    demoControls: 'Demo',
+    loadDemo: 'Încarcă scenariul demo complet',
+    tourTitle: 'Tur ghidat · 60 de secunde',
+    tourSteps: ['Scanează mood-urile și ascultă stem-urile', 'Verifică autoratul uman', 'Echilibrează split-urile și sigilează escrow-ul'],
+    tourGo: 'Deschide',
+    tourDone: 'Închide turul',
+    quarantineBelow: 'Necesită review sub scorul de autorat uman',
+    defaultDawOther: 'Alt DAW (scrie)',
+    uploadDemo: 'Încarcă demo',
+    pickCasting: 'Casting',
+    rawLabel: 'Varianta RAW (Pre-Master)',
+    rawHint: 'Mixajul brut, nelimitat și nemasterizat — necesar pentru comparația dinamică și auditul de origine.',
+    masterLabel: 'Varianta Completă (Final Master)',
+    masterHint: 'Versiunea finală masterizată care va fi redată în audiția protejată cu watermark.',
+    dawLabel: 'Proiectul DAW (fișierul sursă de producție)',
+    dawHint: 'Fișierul nativ al sesiunii de lucru pentru dovada compoziției umane.',
+    stemsLabel: 'Stem-urile piesei (minim 4 piste separate)',
+    stemsCount: (n: number) => `Stems încărcate: ${n} / 4 min.`,
+    addStems: 'Selectează mai multe stem-uri',
+    chooseFile: 'Alege fișier',
+    remove: 'Elimină',
+    wrongType: (a: string) => `Format neacceptat. Acceptat: ${a}`,
+    lyricsSection: 'Drepturi Terțe & Sample-uri Achiziționate',
+    lyricsCheck: 'Confirm că această piesă încorporează sample-uri publice sau achiziționate / licențiate de la un alt autor (ex. Splice, sample pack, loop extern, catalog public).',
+    lyricsProofLabel: 'Dovada Achiziției / Licenței pentru Sample (Certificat sau Chitanță)',
+    lyricsBlock: 'Ai bifat utilizarea unor sample-uri achiziționate. Încarcă certificatul de licență sau chitanța pentru sample înainte de a trimite piesa.',
+    lyricsAttached: 'Licență Sample Atașată',
+    lyricsOriginalNote: 'Producție 100% originală (fără sample-uri terțe)',
+    missingZones: 'Completează cele 4 zone obligatorii (RAW, Master, proiect DAW, minim 4 stem-uri).',
+    stemsBadge: (n: number) => `${n} Stems`,
+    lyricsLicensed: 'Sample Licențiat (Dovadă Atașată)',
+    lyricsOriginal: 'Fără Sample-uri Terțe',
+    viewProof: 'Vezi dovada',
+    openRaw: 'Ascultă RAW',
+    pkg: 'Pachet',
+    loadFlagged: 'Demo sample marcat',
+    loadClean: 'Demo curat verificat',
+    flaggedLoaded: 'Demo forensics: „Velvet Static” — rulează scanarea',
+    cleanLoaded: 'Demo forensics: „Night Drive (Demo)” — rulează scanarea',
+    sampleQuarantine: 'Carantină sample',
+    sampleLine: 'Carantină sample · potrivire nelicențiată ≥ 72%',
+    scanFlagged: (t: string, n: number) => `„${t}”: ${n} potrivire(i) nelicențiate — în carantină`,
+    scanClean: (t: string) => `„${t}”: 0 potriviri nelicențiate · verificat`,
+    clearance: 'Clearance sample & copyright',
+    clearanceNone: 'Scanarea forensică nu a fost rulată',
+    receiptJson: 'Manifest C2PA (JSON-LD)',
+    receiptAddendum: 'Anexă contract (print → PDF)',
+    warranty: 'Garanție anti-încălcare: Cedentul garantează că opera nu conține sample-uri, loop-uri sau înregistrări ale terților în afara celor listate și licențiate mai jos, și despăgubește Cesionarul pentru orice pretenție de drept de autor sau drepturi conexe.',
+    tax: { SRL: 'SRL — factură B2B; impozitul (micro/profit) este declarat de entitate.', PFA: 'PFA — factură; impozit pe venit 10% și CAS/CASS declarate de PFA.', INDIVIDUAL: 'PF — reținere la sursă: impozit 10% din venitul net din drepturi de autor + CASS.' } as Record<Entity, string>,
   },
   en: {
     proofNoC2pa: 'Proof Verified (No C2PA)',
@@ -87,6 +211,70 @@ const EXTRA = {
     wmLevel: 'Pulse intensity',
     wmLevels: ['Subtle', 'Medium', 'Strong'],
     wmRecipient: 'Audition copy recipient (for Leak Tracer)',
+    sortBpm: 'BPM',
+    totalUploads: 'Total uploads',
+    search: 'Search title, artist, brief…',
+    allMoods: 'All moods',
+    match: (m: number | null, c: Clearance, stems: number, daw = false) =>
+      c === 'quarantine'
+        ? 'AI quarantined · voice-clone suspicion'
+        : `${m === null ? '' : `${m}% brief match · `}${c === 'verified' ? `C2PA verified + ${stems} stems ready` : c === 'proof' ? `Proof verified (no C2PA) + ${stems} stems` : daw ? 'Needs review · run Proof Lab on the package' : 'Needs review · missing DAW proof'}`,
+    approve: 'Approve',
+    quarantine: 'Quarantine',
+    approved: (t: string) => `“${t}” approved`,
+    quarantined: (t: string) => `“${t}” sent to quarantine`,
+    sentToEscrow: (t: string) => `“${t}” sent to Deal Escrow`,
+    dealSealed: (t: string) => `Deal sealed for “${t}”`,
+    demoLoaded: 'Demo scenario loaded',
+    demoControls: 'Demo',
+    loadDemo: 'Load full demo scenario',
+    tourTitle: 'Guided tour · 60 seconds',
+    tourSteps: ['Scan moods & audition stems', 'Verify human authorship', 'Balance splits & seal escrow'],
+    tourGo: 'Open',
+    tourDone: 'End tour',
+    quarantineBelow: 'Needs review below human authorship score',
+    defaultDawOther: 'Other DAW (type)',
+    uploadDemo: 'Upload Demo',
+    pickCasting: 'Casting',
+    rawLabel: 'RAW version (Pre-Master)',
+    rawHint: 'The raw, unlimited, unmastered mix — needed for the dynamics comparison and origin audit.',
+    masterLabel: 'Full version (Final Master)',
+    masterHint: 'The final mastered version, played in the watermark-protected audition.',
+    dawLabel: 'DAW project (production source file)',
+    dawHint: 'The native session file, as proof of human composition.',
+    stemsLabel: 'Track stems (at least 4 separate tracks)',
+    stemsCount: (n: number) => `Stems uploaded: ${n} / 4 min.`,
+    addStems: 'Select several stems',
+    chooseFile: 'Choose file',
+    remove: 'Remove',
+    wrongType: (a: string) => `Unsupported format. Accepted: ${a}`,
+    lyricsSection: 'Third-Party Rights & Purchased Samples',
+    lyricsCheck: 'I confirm this track uses public or purchased / licensed samples from another author (e.g. Splice, sample pack, external loop, public catalog).',
+    lyricsProofLabel: 'Proof of Sample Purchase / License (Certificate or Receipt)',
+    lyricsBlock: 'You ticked purchased samples. Upload the sample license certificate or receipt before submitting the track.',
+    lyricsAttached: 'Sample License Attached',
+    lyricsOriginalNote: '100% original production (no third-party samples)',
+    missingZones: 'Fill the 4 required zones (RAW, Master, DAW project, at least 4 stems).',
+    stemsBadge: (n: number) => `${n} Stems`,
+    lyricsLicensed: 'Licensed Sample (Proof Attached)',
+    lyricsOriginal: 'No Third-Party Samples',
+    viewProof: 'View proof',
+    openRaw: 'Play RAW',
+    pkg: 'Package',
+    loadFlagged: 'Flagged sample demo',
+    loadClean: 'Clean verified demo',
+    flaggedLoaded: 'Forensics demo: “Velvet Static” — run the scan',
+    cleanLoaded: 'Forensics demo: “Night Drive (Demo)” — run the scan',
+    sampleQuarantine: 'Sample quarantine',
+    sampleLine: 'Sample quarantine · unlicensed match ≥ 72%',
+    scanFlagged: (t: string, n: number) => `“${t}”: ${n} unlicensed match(es) — quarantined`,
+    scanClean: (t: string) => `“${t}”: 0 unlicensed matches · verified`,
+    clearance: 'Sample & copyright clearance',
+    clearanceNone: 'Forensic scan not run yet',
+    receiptJson: 'C2PA manifest (JSON-LD)',
+    receiptAddendum: 'Contract addendum (print → PDF)',
+    warranty: 'Anti-infringement warranty: the Assignor warrants the work contains no third-party samples, loops or recordings other than those listed and licensed below, and indemnifies the Assignee against any copyright or neighbouring-rights claim.',
+    tax: { SRL: 'SRL — B2B invoice; corporate tax (micro/profit) declared by the entity.', PFA: 'PFA — invoice; 10% income tax and CAS/CASS declared by the PFA.', INDIVIDUAL: 'PF — withheld at source: 10% tax on net copyright income + CASS.' } as Record<Entity, string>,
   },
 };
 const useX = () => EXTRA[useLang().lang];
@@ -101,12 +289,29 @@ const KEYS = {
   events: 'cv_events',
   tags: 'cv_review_tags',
   proof: 'clearvault_local_proof_status',
+  packages: 'cv_upload_packages',
+  forensics: 'cv_forensics',
+  audit: 'cv_forensic_audit',
 } as const;
+
+// Bump when the saved shape or the seed scenario changes: older saves are dropped instead of half-loading.
+const STORE_VERSION = '3';
+try {
+  if (localStorage.getItem('cv_version') !== STORE_VERSION) {
+    Object.values(KEYS).forEach((k) => localStorage.removeItem(k));
+    localStorage.setItem('cv_version', STORE_VERSION);
+  }
+} catch {
+  // Storage unavailable: the app runs in memory.
+}
 
 function load<V>(key: string, fallback: V): V {
   try {
     const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as V) : fallback;
+    const v: unknown = raw ? JSON.parse(raw) : null;
+    // Reject a save of the wrong shape (array vs record) instead of crashing on .map/.filter later.
+    if (v === null || typeof v !== 'object' || Array.isArray(v) !== Array.isArray(fallback)) return fallback;
+    return Array.isArray(v) ? (v.filter((e) => e && typeof e === 'object') as V) : (v as V);
   } catch {
     return fallback;
   }
@@ -134,11 +339,16 @@ const NAV = [
   { id: 'deals', icon: Briefcase, label: { LABEL_AR: 'navDealsLabel', CREATOR_B2B: 'navDealsArtist' } },
 ] as const;
 
-type Filter = { id: string; label: 'allPitches' | 'c2paVerified' | 'aiQuarantined' | 'protectedF' | 'masterUnlocked'; test: (s: PitchSubmission, unlocked: boolean) => boolean };
+type Filter = {
+  id: string;
+  label: 'allPitches' | 'c2paVerified' | 'needsReview' | 'aiQuarantined' | 'protectedF' | 'masterUnlocked';
+  test: (s: PitchSubmission, unlocked: boolean, proof: boolean) => boolean;
+};
 
 const FILTERS: Filter[] = [
   { id: 'all', label: 'allPitches', test: () => true },
   { id: 'c2pa', label: 'c2paVerified', test: (s) => s.c2paVerified },
+  { id: 'review', label: 'needsReview', test: (s, _u, proof) => s.status !== 'CLEARED' && clearanceOf(s, proof) === 'review' },
   { id: 'ai', label: 'aiQuarantined', test: (s) => s.isAiQuarantined },
   { id: 'protected', label: 'protectedF', test: (s, unlocked) => s.status !== 'CLEARED' && !unlocked },
   { id: 'unlocked', label: 'masterUnlocked', test: (s, unlocked) => s.status === 'CLEARED' || unlocked },
@@ -150,6 +360,7 @@ const SORTS: Record<Sort, (a: PitchSubmission, b: PitchSubmission) => number> = 
   priority: (a, b) => priority(a) - priority(b),
   newest: () => 0, // submissions are already stored newest first
   budget: (a, b) => b.priceEur - a.priceEur,
+  bpm: (a, b) => a.bpm - b.bpm,
 };
 
 const ARTWORK = [
@@ -173,6 +384,14 @@ const chip = (on: boolean) =>
 
 const EUR = new Intl.NumberFormat('en-IE', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 });
 const AUDIO = `${import.meta.env.BASE_URL}audio/demos/`;
+const STEMS_DIR = `${import.meta.env.BASE_URL}audio/stems/`;
+// Forensics demo: real per-stem files, so the deck's Solo/Mute and the scan both use them.
+registerStemFiles(`${AUDIO}velvet-static_master.wav`, {
+  Drums: `${STEMS_DIR}velvet-static_drums.wav`,
+  Bass: `${STEMS_DIR}velvet-static_bass.wav`,
+  Vocals: `${STEMS_DIR}velvet-static_vocals.wav`,
+  Synth: `${STEMS_DIR}velvet-static_synth.wav`,
+});
 
 const WAVE_BARS = 90;
 
@@ -298,6 +517,42 @@ const SEED: PitchSubmission[] = [
     status: 'AUDITION',
     stems: stems('sub-002'),
   },
+  {
+    id: 'sub-003',
+    briefId: 'brief-002',
+    title: 'Glass Horizon',
+    creatorName: 'Elena Marin',
+    entityType: 'INDIVIDUAL',
+    taxId: '',
+    bpm: 95,
+    audioUrl: `${AUDIO}glass-horizon_cue.wav`,
+    sha256Hash: '4c1f7b2e9a0d6c3f8e1b5a7d2c9f0e4b6a3d8c1f5e2b9a7d0c4f6e3b8a1d5c2f',
+    c2paVerified: false,
+    isAiQuarantined: false,
+    watermarkHexId: '0x4C1F7B',
+    priceEur: 900,
+    splitPercent: 30,
+    status: 'AUDITION',
+    stems: stems('sub-003'),
+  },
+  {
+    id: 'sub-004',
+    briefId: 'brief-001',
+    title: 'Velvet Static',
+    creatorName: 'Mara Voss',
+    entityType: 'PFA',
+    taxId: 'RO48812391',
+    bpm: 120,
+    audioUrl: `${AUDIO}velvet-static_master.wav`,
+    sha256Hash: '9e2d4a7c1b8f3e6d0a5c9b2f7e4d1a8c3b6f9e0d2a7c5b8f1e4d9a6c3b0f7e2d',
+    c2paVerified: true,
+    isAiQuarantined: false,
+    watermarkHexId: '0x9E2D4A',
+    priceEur: 1500,
+    splitPercent: 50,
+    status: 'AUDITION',
+    stems: stems('sub-004'),
+  },
 ];
 
 // Simulated inbound uploads for demos: alternate a clean pitch and a suspected AI clone.
@@ -319,6 +574,9 @@ const newEvent = (kind: EventKind, p: Pick<PitchSubmission, 'id' | 'title' | 'cr
   read: false,
 });
 const SEED_EVENTS: VaultEvent[] = [
+  newEvent('upload', SEED[3], SESSION_START - 20_000),
+  newEvent('review', SEED[2], SESSION_START - 30_000),
+  newEvent('upload', SEED[2], SESSION_START - 40_000),
   newEvent('quarantine', SEED[1], SESSION_START - 60_000),
   newEvent('upload', SEED[1], SESSION_START - 120_000),
   newEvent('verified', SEED[0], SESSION_START - 3_600_000),
@@ -341,9 +599,19 @@ export default function App() {
   const [events, setEvents] = useState(() => load(KEYS.events, SEED_EVENTS));
   const [tags, setTags] = useState(() => load<Record<string, Tag[]>>(KEYS.tags, {}));
   const [proofOk, setProofOk] = useState(() => load<Record<string, boolean>>(KEYS.proof, {}));
+  const [packages, setPackages] = useState(() => load<Record<string, UploadPackage>>(KEYS.packages, {}));
+  const [forensics, setForensics] = useState(() => load<Record<string, ForensicRecord>>(KEYS.forensics, {}));
+  const [audit, setAudit] = useState(() => load<Record<string, AuditEntry[]>>(KEYS.audit, {}));
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [panel, setPanel] = useState<'inbox' | 'settings' | 'compare' | null>(null);
   const incomingIdx = useRef(0);
+  const [toast, setToast] = useState<string | null>(null);
+  const [tour, setTour] = useState<number | null>(null);
+  useEffect(() => {
+    if (!toast) return;
+    const id = window.setTimeout(() => setToast(null), 2600);
+    return () => window.clearTimeout(id);
+  }, [toast]);
 
   useEffect(() => save(KEYS.accounts, accounts), [accounts]);
   useEffect(() => save(KEYS.session, account && { name: account.name, role: account.role }), [account]);
@@ -353,25 +621,67 @@ export default function App() {
   useEffect(() => save(KEYS.events, events.slice(0, 200)), [events]);
   useEffect(() => save(KEYS.tags, tags), [tags]);
   useEffect(() => save(KEYS.proof, proofOk), [proofOk]);
+  useEffect(() => save(KEYS.forensics, forensics), [forensics]);
+  useEffect(() => save(KEYS.audit, audit), [audit]);
+  useEffect(() => save(KEYS.packages, JSON.parse(JSON.stringify(packages, (k, v: unknown) => (k === 'url' ? undefined : v)))), [packages]);
 
   // Signing in, or saving settings, upserts the account in the saved list (renames replace the old entry).
   const setAccount = (next: Account | null, previous: Account | null = account) => {
     setAccountState(next);
     if (next) setAccounts((list) => [next, ...list.filter((a) => !sameAccount(a, next) && !(previous && sameAccount(a, previous)))]);
   };
-  const resetDemo = () => {
-    if (!window.confirm(x.resetConfirm)) return;
+  const resetData = () => {
     Object.values(KEYS).forEach((k) => localStorage.removeItem(k));
-    setAccounts([]);
-    setAccountState(null);
     setCastings(SEED_CASTINGS);
     setSubmissions(SEED);
     setActiveId(SEED[0].id);
     setEvents(SEED_EVENTS);
     setTags({});
     setProofOk({});
+    setPackages({});
+    setForensics({});
+    setAudit({});
     setCompareIds([]);
     setView('catalog');
+  };
+  const resetDemo = () => {
+    if (!window.confirm(x.resetConfirm)) return;
+    resetData();
+    setAccounts([]);
+    setAccountState(null);
+    setTour(null);
+  };
+  // One click to a known-good pitch state: seeds, a signed-in label account and the guided tour.
+  const loadDemo = () => {
+    resetData();
+    const demo = withDefaults({ name: 'Northbeam Records', role: 'LABEL_AR', entity: 'SRL', taxId: 'RO41234567', regime: 'micro', prefs: DEFAULT_PREFS });
+    setAccounts([demo]);
+    setAccountState(demo);
+    setTour(0);
+    setToast(x.demoLoaded);
+  };
+  // Forensics demos: the label account lands in the Proof Lab on a track whose stems are bundled.
+  const loadForensicsDemo = (flagged: boolean) => {
+    loadDemo();
+    setTour(null);
+    setActiveId(flagged ? 'sub-004' : 'sub-001');
+    setView('casting');
+    setToast(flagged ? x.flaggedLoaded : x.cleanLoaded);
+  };
+  const triage = (pitchId: string, action: 'approve' | 'quarantine', reason?: string) => {
+    const pitch = submissions.find((s) => s.id === pitchId);
+    if (!pitch || !account) return;
+    if (reason) {
+      const entry: AuditEntry = { reviewer: account.name, role: account.role === 'LABEL_AR' ? 'A&R' : 'Producer', at: Date.now(), action: action === 'approve' ? 'approve' : 'hold', reason };
+      setAudit((prev) => ({ ...prev, [pitchId]: [...(prev[pitchId] ?? []), entry] }));
+    }
+    setSubmissions((prev) => prev.map((s) => (s.id === pitchId ? { ...s, isAiQuarantined: action === 'quarantine' } : s)));
+    setProofOk((prev) => ({ ...prev, [pitchId]: action === 'approve' }));
+    setEvents((prev) => [
+      { ...newEvent(action === 'approve' ? 'verified' : 'quarantine', pitch), note: reason, sample: !!forensics[pitchId]?.unlicensed },
+      ...prev.map((e) => (e.pitchId === pitchId && (e.kind === 'quarantine' || e.kind === 'review') ? { ...e, read: true, resolved: true } : e)),
+    ]);
+    setToast(action === 'approve' ? x.approved(pitch.title) : x.quarantined(pitch.title));
   };
 
   const activeTrack = submissions.find((s) => s.id === activeId) ?? null;
@@ -405,16 +715,36 @@ export default function App() {
     const urls = uploadUrls.current;
     return () => urls.forEach((u) => URL.revokeObjectURL(u));
   }, []);
-  const submitPitch = async (brief: CastingBrief, title: string, bpm: number, file: File | null) => {
+  // The master is the playable audioUrl; the 4 slot stems go to the deck's Solo/Mute; every URL dies with the app.
+  const submitPitch = async (brief: CastingBrief, u: PitchUpload) => {
     if (!account) return;
-    const url = file ? URL.createObjectURL(file) : undefined;
+    const made: string[] = [];
+    const ref = (f: File) => {
+      const url = URL.createObjectURL(f);
+      made.push(url);
+      return { name: f.name, size: f.size, url };
+    };
+    const master = ref(u.master);
+    const stemRefs = u.stems.map(ref);
+    const pkg: UploadPackage = {
+      raw: ref(u.raw),
+      master,
+      daw: u.daw,
+      project: ref(u.project),
+      stems: stemRefs,
+      lyrics: u.lyricsProof ? 'licensed' : 'original',
+      lyricsProof: u.lyricsProof ? ref(u.lyricsProof) : undefined,
+    };
     try {
-      const pitch = await pitchFor(brief, account, title, bpm, file, url, account.prefs.defaultSplit);
-      if (url) uploadUrls.current.push(url);
+      const pitch = await pitchFor(brief, account, u.title, u.bpm, u.master, master.url, account.prefs.defaultSplit);
+      registerStemFiles(master.url, Object.fromEntries(STEM_NAMES.map((n, i) => [n, stemRefs[i].url])) as Record<StemName, string>);
+      uploadUrls.current.push(...made);
+      setPackages((prev) => ({ ...prev, [pitch.id]: pkg }));
       setSubmissions((prev) => [pitch, ...prev]);
+      setActiveId(pitch.id);
       pushEvents(newEvent('upload', pitch));
     } catch (e) {
-      if (url) URL.revokeObjectURL(url);
+      made.forEach((m) => URL.revokeObjectURL(m));
       throw e;
     }
   };
@@ -425,12 +755,39 @@ export default function App() {
     setSubmissions((prev) => [pitch, ...prev]);
     pushEvents(newEvent('upload', pitch), ...(inc.ai ? [newEvent('quarantine', pitch)] : []));
   };
+  const onForensicResult = (rec: ForensicRecord) => {
+    if (!activeTrack) return;
+    const { id, title } = activeTrack;
+    setForensics((prev) => ({ ...prev, [id]: rec }));
+    if (rec.unlicensed > 0) {
+      // Undeclared / unlicensed sample: Escrow locks and the track lands unread in the triage inbox.
+      setSubmissions((prev) => prev.map((s) => (s.id === id ? { ...s, isAiQuarantined: true } : s)));
+      setProofOk((prev) => ({ ...prev, [id]: false }));
+      pushEvents({ ...newEvent('quarantine', activeTrack), sample: true });
+      setToast(x.scanFlagged(title, rec.unlicensed));
+    } else {
+      setProofOk((prev) => ({ ...prev, [id]: true }));
+      pushEvents(newEvent('verified', activeTrack));
+      setToast(x.scanClean(title));
+    }
+  };
+  const sendToEscrow = () => {
+    setView('deals');
+    if (tour === 1) setTour(2);
+    if (activeTrack) setToast(x.sentToEscrow(activeTrack.title));
+  };
   const onProofResult = (res: AudioVerificationResult) => {
     if (!activeTrack) return;
     const { id } = activeTrack;
-    setSubmissions((prev) => prev.map((s) => (s.id === id ? { ...s, c2paVerified: res.c2paVerified, isAiQuarantined: res.isAiQuarantined } : s)));
-    setProofOk((prev) => ({ ...prev, [id]: res.verdict === 'verified' }));
-    pushEvents(newEvent(res.verdict === 'verified' ? 'verified' : res.verdict === 'quarantined' ? 'quarantine' : 'review', activeTrack));
+    // A run on files without an embedded manifest must not revoke a C2PA attestation the track already has.
+    setSubmissions((prev) =>
+      prev.map((s) => (s.id === id ? { ...s, c2paVerified: s.c2paVerified || res.c2paVerified, isAiQuarantined: res.isAiQuarantined } : s)),
+    );
+    // A verified run below the workspace's human-authorship threshold still goes to review.
+    const score = Math.max(0, Math.min(100, 100 - (res.aiDetection?.trackScore ?? 0) - 5 * res.evidenceGaps.length));
+    const passed = res.verdict === 'verified' && score >= (account?.prefs.quarantineBelow ?? 0);
+    setProofOk((prev) => ({ ...prev, [id]: passed }));
+    pushEvents(newEvent(passed ? 'verified' : res.verdict === 'quarantined' ? 'quarantine' : 'review', activeTrack));
   };
 
   if (!account) {
@@ -438,6 +795,7 @@ export default function App() {
       <Onboarding
         saved={accounts}
         onReset={resetDemo}
+        onLoadDemo={loadDemo}
         onCreate={(a) => {
           // Re-creating an existing name keeps that account's saved settings.
           setAccount(accounts.find((s) => sameAccount(s, a)) ?? a, null);
@@ -459,6 +817,8 @@ export default function App() {
   const sorted = [...submissions].sort(SORTS[account.prefs.sort]);
 
   return (
+    <PackagesCtx.Provider value={packages}>
+    <ForensicsCtx.Provider value={forensics}>
     <div className="flex h-screen flex-col bg-[#121214] text-zinc-100 antialiased">
       <div className="flex min-h-0 flex-1">
         <aside className="flex w-72 shrink-0 flex-col border-r border-white/[0.08] bg-zinc-900">
@@ -516,9 +876,23 @@ export default function App() {
                 {t.switchAccount}
               </button>
             </div>
-            <button type="button" onClick={resetDemo} className="mt-2 w-full text-[11px] text-zinc-500 hover:text-zinc-300">
-              {x.resetDemo}
-            </button>
+            <div className="mt-3 flex items-start justify-between gap-2 border-t border-white/[0.06] pt-3 text-[11px]">
+              <span className="font-semibold tracking-wider text-zinc-500 uppercase">{x.demoControls}</span>
+              <span className="flex flex-col items-end gap-1 text-right">
+                <button type="button" onClick={loadDemo} className="text-blue-300 hover:text-blue-200">
+                  {x.loadDemo}
+                </button>
+                <button type="button" onClick={() => loadForensicsDemo(true)} className="text-rose-300 hover:text-rose-200">
+                  {x.loadFlagged}
+                </button>
+                <button type="button" onClick={() => loadForensicsDemo(false)} className="text-emerald-300 hover:text-emerald-200">
+                  {x.loadClean}
+                </button>
+                <button type="button" onClick={resetDemo} className="text-zinc-500 hover:text-zinc-300">
+                  {x.resetDemo}
+                </button>
+              </span>
+            </div>
           </div>
         </aside>
 
@@ -543,6 +917,21 @@ export default function App() {
             </div>
           </header>
           <main key={view} className="cv-fade min-h-0 flex-1 overflow-y-auto">
+            {tour !== null && (
+              <TourBanner
+                step={tour}
+                onStep={(i) => {
+                  setTour(i);
+                  const target = SEED[0].id;
+                  if (i === 0) {
+                    setView('catalog');
+                    selectTrack(target);
+                    transport.request(target, { toggle: true });
+                  } else openModule(target, i === 1 ? 'casting' : 'deals');
+                }}
+                onClose={() => setTour(null)}
+              />
+            )}
             {view === 'catalog' ? (
               <>
                 <ContextBanner
@@ -581,14 +970,30 @@ export default function App() {
             ) : (
               <Suspense fallback={<ModuleFallback />}>
                 {view === 'casting' ? (
+              <>
+              {activeTrack && (
+                <SampleForensicsPanel
+                  key={`forensics-${activeTrack.id}`}
+                  track={activeTrack}
+                  record={forensics[activeTrack.id]}
+                  audit={audit[activeTrack.id] ?? []}
+                  onResult={onForensicResult}
+                  onDecide={isLabel ? (action, reason) => triage(activeTrack.id, action === 'approve' ? 'approve' : 'quarantine', reason) : undefined}
+                  onSendToEscrow={sendToEscrow}
+                />
+              )}
               <CastingAndProofLab
                 key={activeTrack?.id}
                 reviewer={isLabel ? account.name : undefined}
-                trackTitle={activeTrack?.title}
+                track={activeTrack}
                 defaultDaw={account.prefs.defaultDaw}
                 onResult={onProofResult}
+                onSendToEscrow={sendToEscrow}
               />
+              </>
             ) : (
+              <>
+              {activeTrack && <ClearanceBanner track={activeTrack} record={forensics[activeTrack.id]} audit={audit[activeTrack.id] ?? []} />}
               <DealEscrowAndLegal
                 activeTrack={activeTrack}
                 availableTracks={submissions}
@@ -596,9 +1001,13 @@ export default function App() {
                 onClearTrack={(trackId) => {
                   const cleared = submissions.find((s) => s.id === trackId);
                   setSubmissions((prev) => prev.map((s) => (s.id === trackId ? { ...s, status: 'CLEARED' } : s)));
-                  if (cleared) pushEvents(newEvent('sealed', cleared));
+                  if (cleared) {
+                    pushEvents(newEvent('sealed', cleared));
+                    setToast(x.dealSealed(cleared.title));
+                  }
                 }}
               />
+              </>
                 )}
               </Suspense>
             )}
@@ -622,6 +1031,7 @@ export default function App() {
           tracks={submissions.filter((s) => !proofOk[s.id])}
           autoFlag={isLabel && account.prefs.autoFlag}
           onSimulate={isLabel ? () => void simulateUpload() : undefined}
+          onTriage={isLabel ? triage : undefined}
           onClose={() => setPanel(null)}
           onMarkRead={() => setEvents((prev) => prev.map((e) => ({ ...e, read: true })))}
           onInspect={(ev, next) => {
@@ -637,6 +1047,11 @@ export default function App() {
         />
       )}
       {panel === 'settings' && <SettingsModal account={account} onClose={() => setPanel(null)} onSave={setAccount} />}
+      {toast && (
+        <div role="status" aria-live="polite" className="cv-fade fixed right-6 bottom-36 z-50 rounded-xl border border-white/10 bg-[#18181B] px-4 py-2.5 text-sm text-zinc-100 shadow-xl">
+          {toast}
+        </div>
+      )}
       {panel === 'compare' && (
         <CompareModal
           tracks={compared}
@@ -649,6 +1064,171 @@ export default function App() {
           onClose={() => setPanel(null)}
         />
       )}
+    </div>
+    </ForensicsCtx.Provider>
+    </PackagesCtx.Provider>
+  );
+}
+
+const escapeHtml = (v: string) => v.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+function downloadText(name: string, type: string, text: string) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = Object.assign(document.createElement('a'), { href: url, download: name });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+// Escrow's view of the forensic receipt: clearance pill plus the C2PA manifest and contract addendum carrying it.
+function ClearanceBanner({ track, record, audit }: { track: PitchSubmission; record?: ForensicRecord; audit: AuditEntry[] }) {
+  const x = useX();
+  const fstr = useForensicStrings();
+  const status = clearanceStatus(track, record, audit);
+  const label = status === 'none' ? x.clearanceNone : fstr.status[status];
+  const tone =
+    status === 'quarantine'
+      ? 'border-rose-500/25 bg-rose-500/10 text-rose-300'
+      : status === 'none'
+        ? 'border-amber-500/25 bg-amber-500/10 text-amber-300'
+        : 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300';
+  const matches = (record?.stems ?? [])
+    .filter((st) => st.match.verdict !== 'clear')
+    .map((st) => ({ stem: st.kind, verdict: st.licensed ? 'licensed' : st.match.verdict, reference: st.match.referenceId, similarity: Math.round(st.match.total * 100), semitones: st.match.semitones, startSec: st.match.startSec, endSec: st.match.endSec }));
+  const manifest = () =>
+    record && {
+      '@context': 'https://c2pa.org/schemas/v1',
+      claim_generator: 'ClearVault Forensics/1.0',
+      title: track.title,
+      'c2pa.assertions': [
+        { label: 'stds.schema-org.CreativeWork', data: { '@type': 'MusicRecording', name: track.title, author: { '@type': 'Person', name: track.creatorName }, identifier: track.watermarkHexId } },
+        { label: 'c2pa.hash.data', data: { alg: 'sha256', hash: record.masterSha, stems: Object.fromEntries(record.stems.map((st) => [st.kind, st.sha256])) } },
+        // Do-not-train: forbids AI training, generative training and data mining on this recording.
+        { label: 'c2pa.training-mining', data: { entries: { 'c2pa.ai_generative_training': { use: 'notAllowed' }, 'c2pa.ai_training': { use: 'notAllowed' }, 'c2pa.data_mining': { use: 'notAllowed' } } } },
+        {
+          label: 'clearvault.sample-clearance',
+          data: {
+            status,
+            score: record.score,
+            nullResidualDb: record.nullDb === null ? null : Number(record.nullDb.toFixed(1)),
+            declaration: record.declaration,
+            unlicensedMatches: record.unlicensed,
+            advisories: record.advisories,
+            matches,
+            license: record.cert ? { licensor: record.cert.licensor, pack: record.cert.pack, licenseId: record.cert.licenseId, licensee: record.cert.licensee, valid: record.cert.valid } : null,
+            audit,
+            warranty: x.warranty,
+            taxClause: x.tax[track.entityType],
+          },
+        },
+      ],
+    };
+  const addendum = () => {
+    if (!record) return;
+    const rows = record.stems
+      .map((st) => `<tr><td>${st.kind}</td><td>${escapeHtml(st.licensed ? 'licensed' : st.match.verdict)}</td><td class="n">${Math.round(st.match.total * 100)}%</td><td class="mono">${st.sha256}</td></tr>`)
+      .join('');
+    const log = audit.map((a) => `<li>${escapeHtml(new Date(a.at).toISOString())} · ${escapeHtml(a.reviewer)} (${escapeHtml(a.role)}) · ${a.action} — ${escapeHtml(a.reason)}</li>`).join('');
+    downloadText(
+      `clearance-addendum-${track.id}.html`,
+      'text/html',
+      `<!doctype html><meta charset="utf-8"><title>${escapeHtml(x.clearance)} — ${escapeHtml(track.title)}</title>
+<style>body{font:13px/1.5 system-ui,sans-serif;max-width:760px;margin:32px auto;color:#18181b}td,th{border-bottom:1px solid #e4e4e7;padding:4px 6px;text-align:left}.mono{font:10px ui-monospace,monospace;word-break:break-all}.n{font-variant-numeric:tabular-nums}</style>
+<h1>${escapeHtml(x.clearance)}</h1><p><b>${escapeHtml(track.title)}</b> · ${escapeHtml(track.creatorName)} · ${escapeHtml(track.entityType)} ${escapeHtml(track.taxId)}</p>
+<p>${escapeHtml(label)} · score <span class="n">${record.score}/100</span> · null test <span class="n">${record.nullDb === null ? '—' : record.nullDb.toFixed(1) + ' dB'}</span></p>
+<p class="mono">Master SHA-256: ${record.masterSha}</p><table><tr><th>Stem</th><th>Verdict</th><th>Sim.</th><th>SHA-256</th></tr>${rows}</table>
+<h2>Warranty</h2><p>${escapeHtml(x.warranty)}</p><h2>Tax</h2><p>${escapeHtml(x.tax[track.entityType])}</p>${log ? `<h2>Audit</h2><ol>${log}</ol>` : ''}
+<script>window.onload=()=>window.print()</script>`,
+    );
+  };
+  return (
+    <div className="mx-6 mt-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/[0.08] bg-[#18181B] px-5 py-3">
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span className="font-semibold text-zinc-200">{x.clearance}</span>
+        <span className={`rounded-full border px-2.5 py-0.5 font-medium ${tone}`}>{label}</span>
+        {record && <span className="text-zinc-400 tabular-nums">{record.score}/100</span>}
+      </div>
+      {record && (
+        <div className="flex gap-2">
+          <button type="button" onClick={() => downloadText(`c2pa-clearance-${track.id}.jsonld`, 'application/ld+json', JSON.stringify(manifest(), null, 2))} className={GHOST_BTN}>
+            {x.receiptJson}
+          </button>
+          <button type="button" onClick={addendum} className={GHOST_BTN}>
+            {x.receiptAddendum}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PackageBadges({ pkg }: { pkg?: UploadPackage }) {
+  const x = useX();
+  if (!pkg) return null;
+  const link = (f: FileRef | undefined, label: string) =>
+    f?.url && (
+      <a href={f.url} target="_blank" rel="noreferrer" className="rounded-full px-1.5 text-[11px] font-medium text-[#4F86F7] underline-offset-2 hover:underline">
+        {label}
+      </a>
+    );
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      <span className={PILL}>RAW + Master</span>
+      {link(pkg.raw, x.openRaw)}
+      <span className={PILL}>DAW: {pkg.daw}</span>
+      <span className={`${PILL} tabular-nums`}>{x.stemsBadge(pkg.stems.length)}</span>
+      {pkg.lyrics === 'licensed' ? (
+        <>
+          <span className="rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2 py-0.5 text-[11px] font-medium text-emerald-300">{x.lyricsLicensed}</span>
+          {link(pkg.lyricsProof, x.viewProof)}
+        </>
+      ) : (
+        <span className={PILL}>{x.lyricsOriginal}</span>
+      )}
+    </span>
+  );
+}
+
+function MoodBadge({ mood }: { mood: Mood }) {
+  const m = MOODS[mood];
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.03] px-2 py-0.5 text-[11px] text-zinc-300">
+      <svg viewBox="0 0 24 12" className="h-2.5 w-5" aria-hidden="true">
+        <path d={m.wave} fill="none" stroke={m.color} strokeWidth="1.6" strokeLinejoin="round" />
+      </svg>
+      {m.label}
+    </span>
+  );
+}
+
+function TourBanner({ step, onStep, onClose }: { step: number; onStep: (i: number) => void; onClose: () => void }) {
+  const x = useX();
+  return (
+    <div className="mx-auto mt-6 max-w-5xl rounded-2xl border border-[#2563EB]/40 bg-[#18181B] px-5 py-4">
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-sm font-semibold text-white">{x.tourTitle}</p>
+        <button type="button" onClick={onClose} className="text-xs text-zinc-400 hover:text-white">
+          {x.tourDone}
+        </button>
+      </div>
+      <ol className="mt-3 grid gap-2 sm:grid-cols-3">
+        {x.tourSteps.map((label, i) => (
+          <li key={label}>
+            <button
+              type="button"
+              onClick={() => onStep(i)}
+              aria-current={i === step ? 'step' : undefined}
+              className={`flex h-full w-full items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left text-xs transition-colors ${
+                i < step ? 'border-emerald-500/20 bg-emerald-500/10 text-emerald-100' : i === step ? 'border-[#2563EB]/60 bg-[#2563EB]/10 text-white' : 'border-white/[0.08] text-zinc-400 hover:border-white/20'
+              }`}
+            >
+              <span className={`grid size-5 shrink-0 place-items-center rounded-full font-mono text-[11px] font-bold ${i === step ? 'bg-[#2563EB] text-white' : 'bg-white/10'}`}>
+                {i < step ? '✓' : i + 1}
+              </span>
+              <span className="flex-1">{label}</span>
+              {i === step && <span className="font-semibold text-blue-300">{x.tourGo} →</span>}
+            </button>
+          </li>
+        ))}
+      </ol>
     </div>
   );
 }
@@ -679,12 +1259,14 @@ function CompareModal({
   onClose: () => void;
 }) {
   const x = useX();
+  const pkgs = useContext(PackagesCtx);
   const player = useSyncExternalStore(transport.subscribe, transport.getSnapshot);
   const rows: [string, (s: PitchSubmission) => ReactNode][] = [
     ['BPM', (s) => <span className="tabular-nums">{s.bpm}</span>],
     [x.status, (s) => <StatusPill s={s} proof={proofOk[s.id]} />],
     ['SHA-256', (s) => <span className="font-mono text-[11px] break-all">{s.sha256Hash.slice(0, 24)}…</span>],
     [x.stems, (s) => s.stems.map((st) => `${st.name}${st.muted ? ' (M)' : st.solo ? ' (S)' : ''}`).join(' · ')],
+    [x.pkg, (s) => (pkgs[s.id] ? <PackageBadges pkg={pkgs[s.id]} /> : '—')],
     [x.split, (s) => <span className="tabular-nums">{s.splitPercent}%</span>],
     [x.price, (s) => <span className="tabular-nums">{EUR.format(s.priceEur)}</span>],
     [x.watermark, (s) => <span className="font-mono">{s.watermarkHexId}</span>],
@@ -771,8 +1353,9 @@ function RoleBadge({ role }: { role: UserRole }) {
 function StatusPill({ s, proof = false, className = 'px-2 py-0.5 text-[11px]' }: { s: PitchSubmission; proof?: boolean; className?: string }) {
   const { t } = useLang();
   const x = useX();
+  const sample = !!useContext(ForensicsCtx)[s.id]?.unlicensed;
   const [style, label] = s.isAiQuarantined
-    ? ['border-rose-500/20 bg-rose-500/10 text-rose-400', t.aiQuarantined]
+    ? ['border-rose-500/20 bg-rose-500/10 text-rose-400', sample ? x.sampleQuarantine : t.aiQuarantined]
     : s.c2paVerified
       ? ['border-emerald-500/20 bg-emerald-500/10 text-emerald-400', t.c2paVerified]
       : proof
@@ -820,11 +1403,15 @@ const ago = (at: number) => {
 };
 
 function eventText(t: T, e: VaultEvent) {
+  return e.note ? `${eventLine(t, e)} — ${e.note}` : eventLine(t, e);
+}
+
+function eventLine(t: T, e: VaultEvent) {
   switch (e.kind) {
     case 'upload':
       return t.evUpload(e.title, e.who);
     case 'quarantine':
-      return t.evQuarantine(e.title);
+      return e.sample ? t.evSampleQuarantine(e.title) : t.evQuarantine(e.title);
     case 'review':
       return t.evReview(e.title);
     case 'verified':
@@ -843,34 +1430,46 @@ function Inbox({
   onMarkRead,
   onInspect,
   onInspectPitch,
+  onTriage,
 }: {
   events: VaultEvent[];
   tracks: PitchSubmission[];
   autoFlag: boolean;
   onSimulate?: () => void;
+  onTriage?: (pitchId: string, action: 'approve' | 'quarantine', reason: string) => void;
   onClose: () => void;
   onMarkRead: () => void;
   onInspect: (eventId: string, view: View) => void;
   onInspectPitch: (pitchId: string, view: View) => void;
 }) {
   const { t } = useLang();
+  const x = useX();
   const uploads = events.filter((e) => e.kind === 'upload' && e.at >= SESSION_START).length;
+  const totalUploads = events.filter((e) => e.kind === 'upload').length;
+  // Producer / A&R decision: approving asks for an audit reason; holding notifies the artist.
+  const triageButtons = (pitchId: string) =>
+    onTriage && (
+      <div className="basis-full pl-5">
+        <DecisionControls onDecide={(action, reason) => onTriage(pitchId, action === 'approve' ? 'approve' : 'quarantine', reason)} />
+      </div>
+    );
   const unread = events.filter((e) => !e.read).length;
   // Auto-flag: unverified pitches with no review event yet still land in the queue.
   const flagged = autoFlag
     ? tracks.filter((s) => s.status !== 'CLEARED' && !s.c2paVerified && !s.isAiQuarantined && !events.some((e) => e.pitchId === s.id && e.kind !== 'upload'))
     : [];
   const groups = [
-    { title: t.groupReview, items: events.filter((e) => e.kind === 'quarantine' || e.kind === 'review') },
+    { title: t.groupReview, items: events.filter((e) => (e.kind === 'quarantine' || e.kind === 'review') && !e.resolved) },
     { title: t.groupApproved, items: events.filter((e) => e.kind === 'verified' || e.kind === 'sealed') },
     { title: t.groupActivity, items: events.filter((e) => e.kind === 'upload') },
   ];
 
   return (
-    <Modal title={t.inboxTitle} onClose={onClose} wide>
-      <div className="grid grid-cols-2 gap-3">
+    <Modal title={t.inboxTitle} onClose={onClose} drawer>
+      <div className="grid grid-cols-3 gap-3">
         {[
           [t.uploadsSession, uploads],
+          [x.totalUploads, totalUploads],
           [t.unread, unread],
         ].map(([k, v]) => (
           <div key={k} className="rounded-xl border border-white/[0.08] bg-[#121214] px-4 py-3">
@@ -891,7 +1490,7 @@ function Inbox({
         </button>
       </div>
 
-      <div className="mt-4 max-h-[55vh] space-y-5 overflow-y-auto pr-1">
+      <div className="mt-4 space-y-5">
         {groups.map((g, gi) => (
           <section key={g.title}>
             <h3 className="text-xs font-semibold tracking-wide text-zinc-400 uppercase">
@@ -899,23 +1498,29 @@ function Inbox({
             </h3>
             <ul className="mt-2 space-y-1">
               {g.items.map((e) => (
-                <li key={e.id} className={`cv-fade flex items-center gap-3 rounded-xl px-3 py-2 ${e.read ? '' : 'bg-white/[0.04]'}`}>
+                <li key={e.id} className={`cv-fade flex flex-wrap items-center gap-3 rounded-xl px-3 py-2 ${e.read ? '' : 'bg-white/[0.04]'}`}>
                   <span aria-hidden className={`size-2 shrink-0 rounded-full ${EVENT_DOT[e.kind]}`} />
                   <p className="min-w-0 flex-1 text-sm text-zinc-200">{eventText(t, e)}</p>
                   <span className="shrink-0 text-[11px] text-zinc-500 tabular-nums">{ago(e.at)}</span>
-                  <button type="button" onClick={() => onInspect(e.id, EVENT_VIEW[e.kind])} className={GHOST_BTN}>
-                    {t.inspect}
-                  </button>
+                  <span className="flex shrink-0 flex-wrap justify-end gap-1.5">
+                    <button type="button" onClick={() => onInspect(e.id, EVENT_VIEW[e.kind])} className={GHOST_BTN}>
+                      {t.inspect}
+                    </button>
+                  </span>
+                  {gi === 0 && triageButtons(e.pitchId)}
                 </li>
               ))}
               {gi === 0 &&
                 flagged.map((s) => (
-                  <li key={s.id} className="flex items-center gap-3 rounded-xl px-3 py-2">
+                  <li key={s.id} className="flex flex-wrap items-center gap-3 rounded-xl px-3 py-2">
                     <span aria-hidden className="size-2 shrink-0 rounded-full bg-amber-400" />
                     <p className="min-w-0 flex-1 text-sm text-zinc-200">{t.evReview(s.title)}</p>
-                    <button type="button" onClick={() => onInspectPitch(s.id, 'casting')} className={GHOST_BTN}>
-                      {t.inspect}
-                    </button>
+                    <span className="flex shrink-0 flex-wrap justify-end gap-1.5">
+                      <button type="button" onClick={() => onInspectPitch(s.id, 'casting')} className={GHOST_BTN}>
+                        {t.inspect}
+                      </button>
+                    </span>
+                    {triageButtons(s.id)}
                   </li>
                 ))}
               {g.items.length + (gi === 0 ? flagged.length : 0) === 0 && <li className="px-3 py-2 text-sm text-zinc-500">{t.inboxEmpty}</li>}
@@ -1019,6 +1624,16 @@ function SettingsModal({ account, onClose, onSave }: { account: Account; onClose
                   <option value="budget">{t.sortBudget}</option>
                 </select>
               </Field>
+              <Field label={x.quarantineBelow} className="col-span-2">
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={draft.prefs.quarantineBelow}
+                  onChange={(e) => setPref({ quarantineBelow: Math.min(100, Math.max(0, Number(e.target.value))) })}
+                  className={`${INPUT} tabular-nums`}
+                />
+              </Field>
               <label className="col-span-2 flex items-center gap-2 text-sm text-zinc-300">
                 <input type="checkbox" checked={draft.prefs.autoFlag} onChange={(e) => setPref({ autoFlag: e.target.checked })} className="accent-[#2563EB]" />
                 {t.autoFlag}
@@ -1027,7 +1642,12 @@ function SettingsModal({ account, onClose, onSave }: { account: Account; onClose
           ) : (
             <div className="cv-fade grid grid-cols-2 gap-4">
               <Field label={t.defaultDaw}>
-                <input value={draft.prefs.defaultDaw} onChange={(e) => setPref({ defaultDaw: e.target.value })} placeholder="Ableton Live 12" className={INPUT} />
+                <input list="cv-daws" value={draft.prefs.defaultDaw} onChange={(e) => setPref({ defaultDaw: e.target.value })} placeholder={x.defaultDawOther} className={INPUT} />
+                <datalist id="cv-daws">
+                  {DAWS.map((d) => (
+                    <option key={d} value={d} />
+                  ))}
+                </datalist>
               </Field>
               <Field label={t.defaultSplit}>
                 <input
@@ -1093,7 +1713,17 @@ function SettingsModal({ account, onClose, onSave }: { account: Account; onClose
 
 // ---- Onboarding --------------------------------------------------------------
 
-function Onboarding({ saved, onCreate, onReset }: { saved: Account[]; onCreate: (account: Account) => void; onReset: () => void }) {
+function Onboarding({
+  saved,
+  onCreate,
+  onReset,
+  onLoadDemo,
+}: {
+  saved: Account[];
+  onCreate: (account: Account) => void;
+  onReset: () => void;
+  onLoadDemo: () => void;
+}) {
   const { t } = useLang();
   const x = useX();
   const [role, setRole] = useState<UserRole>('LABEL_AR');
@@ -1181,6 +1811,9 @@ function Onboarding({ saved, onCreate, onReset }: { saved: Account[]; onCreate: 
             <button type="button" onClick={quickDemo} className={`${GHOST_BTN} px-4 py-2 text-sm`}>
               {t.quickDemo}
             </button>
+            <button type="button" onClick={onLoadDemo} className="text-xs font-medium text-blue-300 hover:text-blue-200">
+              {x.loadDemo}
+            </button>
             <button type="button" onClick={onReset} className="text-xs text-zinc-500 hover:text-zinc-300">
               {x.resetDemo}
             </button>
@@ -1196,7 +1829,7 @@ function Onboarding({ saved, onCreate, onReset }: { saved: Account[]; onCreate: 
 
 // ---- Shared pieces -----------------------------------------------------------
 
-function Modal({ title, onClose, children, wide = false }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
+function Modal({ title, onClose, children, wide = false, drawer = false }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean; drawer?: boolean }) {
   const { t } = useLang();
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -1208,7 +1841,9 @@ function Modal({ title, onClose, children, wide = false }: { title: string; onCl
       ref={ref}
       onClose={onClose}
       aria-label={title}
-      className={`m-auto w-full ${wide ? 'max-w-2xl' : 'max-w-lg'} rounded-2xl border border-white/10 bg-[#18181B] text-zinc-100 backdrop:bg-black/70`}
+      className={`w-full border-white/10 bg-[#18181B] text-zinc-100 shadow-xl backdrop:bg-black/70 ${
+        drawer ? 'cv-drawer my-0 mr-0 ml-auto h-dvh max-h-dvh max-w-xl overflow-y-auto border-l' : `m-auto ${wide ? 'max-w-2xl' : 'max-w-lg'} rounded-2xl border`
+      }`}
     >
       <div className="flex items-center justify-between border-b border-white/[0.08] px-6 py-4">
         <h2 className="text-base font-bold text-white">{title}</h2>
@@ -1244,7 +1879,10 @@ function CastingMeta({ c }: { c: CastingBrief }) {
         className={`-mx-4 -mt-4 mb-3 h-14 rounded-t-2xl bg-linear-to-br ${ARTWORK[Math.abs(hashCode(c.id)) % ARTWORK.length]} bg-cover`}
         style={{ backgroundImage: `url(${import.meta.env.BASE_URL}images/vault-banner.svg)`, backgroundPosition: `${Math.abs(hashCode(c.id)) % 100}% 50%` }}
       />
-      <p className="truncate text-xs font-semibold text-[#4F86F7]">{c.labelName}</p>
+      <div className="flex items-center justify-between gap-2">
+        <p className="truncate text-xs font-semibold text-[#4F86F7]">{c.labelName}</p>
+        <MoodBadge mood={moodOf(c.genre)} />
+      </div>
       <h3 className="mt-1 text-[15px] font-semibold text-white">{c.title}</h3>
       <p className="mt-0.5 truncate text-xs text-zinc-400">{c.genre}</p>
       <div className="mt-3 flex flex-wrap gap-1.5">
@@ -1268,6 +1906,7 @@ function PitchList({
   compact = false,
   proofOk = {},
   review,
+  briefs = [],
 }: {
   tracks: PitchSubmission[];
   activeId: string | null;
@@ -1278,7 +1917,11 @@ function PitchList({
   compact?: boolean;
   proofOk?: Record<string, boolean>;
   review?: Review;
+  briefs?: CastingBrief[];
 }) {
+  const x = useX();
+  const pkgs = useContext(PackagesCtx);
+  const fx = useContext(ForensicsCtx);
   const player = useSyncExternalStore(transport.subscribe, transport.getSnapshot);
 
   const play = (id: string) => {
@@ -1328,7 +1971,22 @@ function PitchList({
                 <span className={`${PILL} font-mono`}>{s.watermarkHexId}</span>
                 {compact && <span className={PILL}>{EUR.format(s.priceEur)}</span>}
               </div>
-              <p className="mt-0.5 truncate text-xs font-medium text-[#4F86F7]">{s.creatorName}</p>
+              {(() => {
+                const brief = briefs.find((b) => b.id === s.briefId);
+                const clearance = clearanceOf(s, (review?.proofOk ?? proofOk)[s.id]);
+                return (
+                  <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                    <span className="truncate font-medium text-[#4F86F7]">{s.creatorName}</span>
+                    {brief && <MoodBadge mood={moodOf(brief.genre)} />}
+                    <span className={`tabular-nums ${CLEARANCE_TONE[clearance]}`}>{clearance === 'quarantine' && fx[s.id]?.unlicensed ? x.sampleLine : x.match(briefMatch(s, brief), clearance, s.stems.length, !!pkgs[s.id])}</span>
+                  </div>
+                );
+              })()}
+              {pkgs[s.id] && (
+                <div className="mt-1">
+                  <PackageBadges pkg={pkgs[s.id]} />
+                </div>
+              )}
               {review && <ReviewControls s={s} review={review} />}
               {!compact && (
                 <button
@@ -1423,11 +2081,21 @@ function LabelCatalog({
   const [creating, setCreating] = useState(false);
   const [briefId, setBriefId] = useState<string | null>(null);
   const [filterId, setFilterId] = useState('all');
+  const [mood, setMood] = useState<Mood | null>(null);
+  const [query, setQuery] = useState('');
   const filter = FILTERS.find((f) => f.id === filterId) ?? FILTERS[0];
   const brief = castings.find((c) => c.id === briefId);
-  const visible = tracks.filter(
-    (s) => (!brief || s.briefId === brief.id) && filter.test(s, s.id === listProps.activeId && isUnlockedMaster),
-  );
+  const briefOf = (s: PitchSubmission) => castings.find((c) => c.id === s.briefId);
+  const q = query.trim().toLowerCase();
+  const visible = tracks.filter((s) => {
+    const b = briefOf(s);
+    return (
+      (!brief || s.briefId === brief.id) &&
+      (!mood || (b && moodOf(b.genre) === mood)) &&
+      (!q || [s.title, s.creatorName, b?.title ?? '', b?.genre ?? ''].some((v) => v.toLowerCase().includes(q))) &&
+      filter.test(s, s.id === listProps.activeId && isUnlockedMaster, !!review.proofOk[s.id])
+    );
+  });
 
   return (
     <div className="mx-auto max-w-5xl px-8 py-8">
@@ -1484,6 +2152,7 @@ function LabelCatalog({
               <option value="priority">{t.sortPriority}</option>
               <option value="newest">{t.sortNewest}</option>
               <option value="budget">{t.sortBudget}</option>
+              <option value="bpm">{x.sortBpm}</option>
             </select>
           </label>
           <button
@@ -1507,7 +2176,29 @@ function LabelCatalog({
         </div>
       </div>
 
-      <div role="radiogroup" aria-label="Filter pitches" className="mt-4 flex flex-wrap gap-2">
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        <input
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={x.search}
+          aria-label={x.search}
+          className="w-64 rounded-full border border-white/15 bg-[#121214] px-4 py-1.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/40 focus:outline-none"
+        />
+        <div role="radiogroup" aria-label="Sonic mood" className="flex flex-wrap gap-1.5">
+          <button type="button" role="radio" aria-checked={mood === null} onClick={() => setMood(null)} className={chip(mood === null)}>
+            {x.allMoods}
+          </button>
+          {(Object.keys(MOODS) as Mood[]).map((m) => (
+            <button key={m} type="button" role="radio" aria-checked={mood === m} onClick={() => setMood(mood === m ? null : m)} className={`${chip(mood === m)} inline-flex items-center gap-1.5`}>
+              <span aria-hidden className="size-2 rounded-full" style={{ background: MOODS[m].color }} />
+              {MOODS[m].label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div role="radiogroup" aria-label="Filter pitches" className="mt-3 flex flex-wrap gap-2">
         {FILTERS.map((f) => (
           <button key={f.id} type="button" role="radio" aria-checked={f.id === filterId} onClick={() => setFilterId(f.id)} className={chip(f.id === filterId)}>
             {t[f.label]}
@@ -1518,6 +2209,7 @@ function LabelCatalog({
       <PitchList
         tracks={visible}
         review={review}
+        briefs={castings}
         compact={prefs.layout === 'compact'}
         actions={[
           { label: t.openProofLab, view: 'casting' },
@@ -1604,15 +2296,25 @@ function ArtistCastings({
   castings: CastingBrief[];
   tracks: PitchSubmission[];
   proofOk: Record<string, boolean>;
-  onSubmitPitch: (brief: CastingBrief, title: string, bpm: number, file: File | null) => Promise<void>;
+  onSubmitPitch: (brief: CastingBrief, upload: PitchUpload) => Promise<void>;
 }) {
   const { t } = useLang();
-  const [briefFor, setBriefFor] = useState<CastingBrief | null>(null);
+  const x = useX();
+  // null: closed; 'pick': + Upload Demo, the artist picks the casting in the form.
+  const [briefFor, setBriefFor] = useState<CastingBrief | 'pick' | null>(null);
   const mine = tracks.filter((s) => s.creatorName === account.name);
 
   return (
     <div className="mx-auto max-w-5xl px-8 py-8">
-      <h2 className="text-3xl font-bold tracking-tight text-white">{t.availableCastings}</h2>
+      <div className="flex items-center justify-between gap-4">
+        <h2 className="text-3xl font-bold tracking-tight text-white">{t.availableCastings}</h2>
+        {castings.length > 0 && (
+          <button type="button" onClick={() => setBriefFor('pick')} className={`inline-flex items-center gap-1.5 ${COBALT_BTN}`}>
+            <Plus className="size-4" />
+            {x.uploadDemo}
+          </button>
+        )}
+      </div>
       <ul className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {castings.map((c) => {
           const sent = mine.filter((s) => s.briefId === c.id).length;
@@ -1636,31 +2338,65 @@ function ArtistCastings({
       </ul>
 
       <h2 className="mt-10 text-xl font-bold tracking-tight text-white">{t.myPitches}</h2>
-      <PitchList tracks={mine} proofOk={proofOk} actions={[{ label: t.navLabArtist, view: 'casting' }]} empty={t.noPitchesYet} {...listProps} />
+      <PitchList tracks={mine} proofOk={proofOk} briefs={castings} actions={[{ label: t.navLabArtist, view: 'casting' }]} empty={t.noPitchesYet} {...listProps} />
 
-      {briefFor && <SubmitPitchModal brief={briefFor} onClose={() => setBriefFor(null)} onSubmit={onSubmitPitch} />}
+      {briefFor && (
+        <SubmitPitchModal
+          brief={briefFor === 'pick' ? null : briefFor}
+          castings={castings}
+          defaultDaw={account.prefs.defaultDaw}
+          onClose={() => setBriefFor(null)}
+          onSubmit={onSubmitPitch}
+        />
+      )}
     </div>
   );
 }
 
 function SubmitPitchModal({
   brief,
+  castings,
+  defaultDaw,
   onClose,
   onSubmit,
 }: {
-  brief: CastingBrief;
+  brief: CastingBrief | null;
+  castings: CastingBrief[];
+  defaultDaw: string;
   onClose: () => void;
-  onSubmit: (brief: CastingBrief, title: string, bpm: number, file: File | null) => Promise<void>;
+  onSubmit: (brief: CastingBrief, upload: PitchUpload) => Promise<void>;
 }) {
   const { t } = useLang();
+  const x = useX();
   const [state, setState] = useState<'idle' | 'busy' | 'error'>('idle');
+  const [raw, setRaw] = useState<File | null>(null);
+  const [master, setMaster] = useState<File | null>(null);
+  const [daw, setDaw] = useState(DAWS.includes(defaultDaw) ? defaultDaw : DAWS[0]);
+  const [project, setProject] = useState<File | null>(null);
+  const [stems, setStems] = useState<{ slots: (File | null)[]; extra: File[] }>({ slots: [null, null, null, null], extra: [] });
+  const [licensed, setLicensed] = useState(false);
+  const [proof, setProof] = useState<File | null>(null);
+  const stemCount = stems.slots.filter(Boolean).length + stems.extra.length;
+  const zonesMissing = !raw || !master || !project || stemCount < 4;
+  const proofMissing = licensed && !proof;
+
   const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
-    const file = f.get('file');
+    const target = brief ?? castings.find((c) => c.id === f.get('brief'));
+    if (!target || !raw || !master || !project || stemCount < 4 || proofMissing) return;
     setState('busy');
     try {
-      await onSubmit(brief, String(f.get('title')).trim(), Number(f.get('bpm')), file instanceof File && file.size > 0 ? file : null);
+      await onSubmit(target, {
+        title: String(f.get('title')).trim(),
+        bpm: Number(f.get('bpm')),
+        raw,
+        master,
+        daw,
+        project,
+        stems: [...stems.slots.filter((s): s is File => !!s), ...stems.extra],
+        lyricsProof: licensed ? proof : null,
+      });
       onClose();
     } catch {
       setState('error');
@@ -1668,32 +2404,188 @@ function SubmitPitchModal({
   };
 
   return (
-    <Modal title={t.submitTo(brief.title)} onClose={onClose}>
+    <Modal title={brief ? t.submitTo(brief.title) : x.uploadDemo} onClose={onClose} wide>
       <form onSubmit={(e) => void submit(e)} className="grid grid-cols-2 gap-4">
-        <Field label={t.trackTitle} className="col-span-2">
+        {!brief && (
+          <Field label={x.pickCasting} className="col-span-2">
+            <select name="brief" required className={INPUT}>
+              {castings.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.title} · {c.labelName}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
+        <Field label={t.trackTitle}>
           <input name="title" required className={INPUT} />
         </Field>
         <Field label="BPM">
-          <input name="bpm" type="number" required min={40} max={240} defaultValue={brief.targetBpm} className={`${INPUT} tabular-nums`} />
+          <input name="bpm" type="number" required min={40} max={240} defaultValue={brief?.targetBpm ?? 120} className={`${INPUT} tabular-nums`} />
         </Field>
-        <Field label={t.audioOptional}>
-          <input
-            name="file"
-            type="file"
-            accept=".mp3,.wav,audio/mpeg,audio/wav"
-            className={`${INPUT} py-1.5 text-xs file:mr-2 file:rounded-full file:border-0 file:bg-white/10 file:px-2.5 file:py-1 file:text-xs file:text-zinc-200`}
-          />
-        </Field>
+
+        <FileSlot label={`1 · ${x.rawLabel}`} hint={x.rawHint} accept={ACCEPT.audio} file={raw} onChange={setRaw} />
+        <FileSlot label={`2 · ${x.masterLabel}`} hint={x.masterHint} accept={ACCEPT.audio} file={master} onChange={setMaster} />
+
+        <div className="col-span-2 rounded-xl border border-white/[0.08] bg-[#18181B] p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-semibold text-zinc-200">3 · {x.dawLabel}</p>
+            <select aria-label="DAW" value={daw} onChange={(e) => setDaw(e.target.value)} className={`${INPUT} w-auto py-1 text-xs`}>
+              {DAWS.map((d) => (
+                <option key={d}>{d}</option>
+              ))}
+            </select>
+          </div>
+          <p className="mt-1 text-[11px] text-zinc-500">{x.dawHint}</p>
+          <div className="mt-2">
+            <FileSlot label={daw} accept={ACCEPT.daw} file={project} onChange={setProject} />
+          </div>
+        </div>
+
+        <div className="col-span-2 rounded-xl border border-white/[0.08] bg-[#18181B] p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-semibold text-zinc-200">4 · {x.stemsLabel}</p>
+            <span role="status" className={`text-xs font-semibold tabular-nums ${stemCount >= 4 ? 'text-emerald-400' : 'text-zinc-400'}`}>
+              {x.stemsCount(stemCount)}
+            </span>
+          </div>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            {STEM_NAMES.map((name, i) => (
+              <FileSlot
+                key={name}
+                label={`${i + 1} · ${name}`}
+                accept={ACCEPT.stem}
+                file={stems.slots[i]}
+                onChange={(file) => setStems((p) => ({ ...p, slots: p.slots.map((s, j) => (j === i ? file : s)) }))}
+              />
+            ))}
+          </div>
+          {stems.extra.length > 0 && (
+            <ul className="mt-2 space-y-1">
+              {stems.extra.map((f, i) => (
+                <li key={`${f.name}-${i}`} className="flex items-center gap-2 text-xs text-zinc-300">
+                  <span className="truncate">{f.name}</span>
+                  <span className="text-zinc-500 tabular-nums">{fmtSize(f.size)}</span>
+                  <RemoveBtn name={f.name} onClick={() => setStems((p) => ({ ...p, extra: p.extra.filter((_, j) => j !== i) }))} />
+                </li>
+              ))}
+            </ul>
+          )}
+          <label className={`mt-2 inline-flex cursor-pointer items-center gap-1.5 focus-within:ring-2 focus-within:ring-[#2563EB] ${GHOST_BTN}`}>
+            <Upload className="size-3.5" />
+            {x.addStems}
+            <input
+              type="file"
+              multiple
+              accept={ACCEPT.stem}
+              className="sr-only"
+              onChange={(e) => {
+                const files = [...(e.target.files ?? [])].filter((f) => fitsAccept(f, ACCEPT.stem));
+                setStems((p) => assignStems(p.slots, p.extra, files));
+                e.target.value = '';
+              }}
+            />
+          </label>
+        </div>
+
+        <fieldset className="col-span-2 rounded-xl border border-white/[0.08] bg-[#18181B] p-3">
+          <legend className="px-1 text-xs font-semibold text-zinc-200">{x.lyricsSection}</legend>
+          <label className="flex cursor-pointer items-start gap-2 text-xs text-zinc-300">
+            <input type="checkbox" checked={licensed} onChange={(e) => setLicensed(e.target.checked)} className="mt-0.5 accent-[#2563EB]" />
+            {x.lyricsCheck}
+          </label>
+          {licensed ? (
+            <div className="cv-fade mt-3 space-y-2">
+              <FileSlot label={x.lyricsProofLabel} accept={ACCEPT.proof} file={proof} onChange={setProof} />
+              {proof ? (
+                <span className="inline-block rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+                  {x.lyricsAttached}
+                </span>
+              ) : (
+                <p role="alert" className="rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-200">
+                  {x.lyricsBlock}
+                </p>
+              )}
+            </div>
+          ) : (
+            <p className="mt-2 text-[11px] text-zinc-500">{x.lyricsOriginalNote}</p>
+          )}
+        </fieldset>
+
         {state === 'error' && <p className="col-span-2 text-xs text-rose-400">{t.fileError}</p>}
+        {zonesMissing && <p className="col-span-2 text-xs text-zinc-400">{x.missingZones}</p>}
         <div className="col-span-2 mt-2 flex justify-end gap-2">
           <button type="button" onClick={onClose} className={`${GHOST_BTN} px-4 py-2 text-sm`}>
             {t.cancel}
           </button>
-          <button type="submit" disabled={state === 'busy'} className={COBALT_BTN}>
+          <button type="submit" disabled={state === 'busy' || zonesMissing || proofMissing} className={`${COBALT_BTN} disabled:cursor-not-allowed disabled:opacity-40`}>
             {state === 'busy' ? t.hashing : t.submitPitch}
           </button>
         </div>
       </form>
     </Modal>
+  );
+}
+
+function RemoveBtn({ name, onClick }: { name: string; onClick: () => void }) {
+  const x = useX();
+  return (
+    <button
+      type="button"
+      aria-label={`${x.remove} ${name}`}
+      onClick={onClick}
+      className="grid size-5 shrink-0 place-items-center rounded-full text-zinc-400 hover:bg-white/10 hover:text-white"
+    >
+      <X className="size-3" />
+    </button>
+  );
+}
+
+// One drop zone: click to pick or drop a file; a file of another type is refused with a note.
+function FileSlot({ label, hint, accept, file, onChange }: { label: string; hint?: string; accept: string; file: File | null; onChange: (f: File | null) => void }) {
+  const x = useX();
+  const [wrong, setWrong] = useState(false);
+  const pick = (f: File | undefined) => {
+    if (!f) return;
+    setWrong(!fitsAccept(f, accept));
+    if (fitsAccept(f, accept)) onChange(f);
+  };
+  return (
+    <div
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault();
+        pick(e.dataTransfer.files[0]);
+      }}
+      className={`col-span-2 rounded-xl border border-dashed p-3 sm:col-span-1 ${file ? 'border-emerald-400/30 bg-emerald-400/[0.04]' : 'border-white/[0.12] bg-black/20'}`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <p className="min-w-0 truncate text-xs font-semibold text-zinc-200">{label}</p>
+        {!file && (
+          <label className={`shrink-0 cursor-pointer focus-within:ring-2 focus-within:ring-[#2563EB] ${GHOST_BTN}`}>
+            {x.chooseFile}
+            <input
+              type="file"
+              accept={accept}
+              aria-label={label}
+              className="sr-only"
+              onChange={(e) => {
+                pick(e.target.files?.[0]);
+                e.target.value = '';
+              }}
+            />
+          </label>
+        )}
+      </div>
+      {hint && <p className="mt-1 text-[11px] text-zinc-500">{hint}</p>}
+      {file && (
+        <p className="mt-1.5 flex min-w-0 items-center gap-2 text-xs">
+          <span className="truncate text-zinc-200">{file.name}</span>
+          <span className="shrink-0 text-zinc-500 tabular-nums">{fmtSize(file.size)}</span>
+          <RemoveBtn name={file.name} onClick={() => onChange(null)} />
+        </p>
+      )}
+      {wrong && <p className="mt-1 text-[11px] text-rose-400">{x.wrongType(accept)}</p>}
+    </div>
   );
 }

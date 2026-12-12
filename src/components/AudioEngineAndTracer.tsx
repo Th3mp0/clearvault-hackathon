@@ -50,7 +50,11 @@ const STEM_FILES: Record<string, Record<StemTrack['name'], string>> = {
   'night-drive_master.wav': NIGHT_DRIVE_STEMS,
   'night-drive_demo.wav': NIGHT_DRIVE_STEMS,
 };
-const stemFilesFor = (url?: string) => (url && !url.startsWith('blob:') ? STEM_FILES[url.split('/').pop() ?? ''] : undefined);
+// Artist uploads: the app registers each master's object URL with its 4 stem object URLs.
+const UPLOADED_STEMS = new Map<string, Record<StemTrack['name'], string>>();
+export const registerStemFiles = (masterUrl: string, files: Record<StemTrack['name'], string>) => UPLOADED_STEMS.set(masterUrl, files);
+export const stemFilesFor = (url?: string) =>
+  url ? (UPLOADED_STEMS.get(url) ?? (url.startsWith('blob:') ? undefined : STEM_FILES[url.split('/').pop() ?? ''])) : undefined;
 
 // A single mixed file is split into 4 parallel bands; each inner array is one serial filter chain.
 type Band = { type: BiquadFilterType; f: number }[];
@@ -544,6 +548,8 @@ function Deck({
   const clockRef = useRef({ startedAt: 0, offset: 0 });
   const lastPulseRef = useRef(-1);
   const stemsRef = useRef(track.stems);
+  // Set by the unmount cleanup: a play() still awaiting stems must not open a new context on a dead deck.
+  const deadRef = useRef(false);
 
   const synthTime = (ctx: AudioContext) => clockRef.current.offset + Math.max(0, ctx.currentTime - clockRef.current.startedAt);
 
@@ -570,6 +576,7 @@ function Deck({
   };
 
   useEffect(() => {
+    deadRef.current = false;
     const abort = new AbortController();
     const files = stemFilesFor(track.audioUrl);
     const audio = track.audioUrl ? new Audio(track.audioUrl) : null;
@@ -606,6 +613,7 @@ function Deck({
       audioRef.current = audio;
     }
     return () => {
+      deadRef.current = true;
       abort.abort();
       stopSynth(synthRef.current);
       synthRef.current = null;
@@ -668,9 +676,10 @@ function Deck({
 
   const play = async () => {
     await stemsLoadRef.current;
+    if (deadRef.current) return;
     const ctx = (ctxRef.current ??= new AudioContext());
     await ctx.resume();
-    if (ctx.state === 'closed') return;
+    if (deadRef.current || ctx.state === 'closed') return;
     const audio = audioRef.current;
     if (audio) {
       // An element can feed only one MediaElementSource, so the band graph is built once per deck.
