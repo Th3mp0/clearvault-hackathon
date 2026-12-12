@@ -29,7 +29,7 @@ import JSZip from 'jszip';
 import type { PitchSubmission } from '../types';
 
 export interface DealEscrowAndLegalProps {
-  activeTrack: PitchSubmission | null;
+  activeTrack?: PitchSubmission | null;
   availableTracks?: PitchSubmission[];
   onSelectTrack?: (track: PitchSubmission) => void;
   onClearTrack?: (trackId: string) => void;
