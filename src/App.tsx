@@ -985,25 +985,27 @@ export default function App() {
               <Suspense fallback={<ModuleFallback />}>
                 {view === 'casting' ? (
               <>
-              {activeTrack && (
+              {isLabel && activeTrack && (
                 <SampleForensicsPanel
                   key={`forensics-${activeTrack.id}`}
                   track={activeTrack}
                   record={forensics[activeTrack.id]}
                   audit={audit[activeTrack.id] ?? []}
                   onResult={onForensicResult}
-                  onDecide={isLabel ? (action, reason) => triage(activeTrack.id, action === 'approve' ? 'approve' : 'quarantine', reason) : undefined}
+                  onDecide={(action, reason) => triage(activeTrack.id, action === 'approve' ? 'approve' : 'quarantine', reason)}
                   onSendToEscrow={sendToEscrow}
                 />
               )}
+              {/* Label sees only Sample Forensics & Clearance; Artist only Proof of Human Authorship. */}
+              {!isLabel && (
               <CastingAndProofLab
                 key={activeTrack?.id}
-                reviewer={isLabel ? account.name : undefined}
                 track={activeTrack}
                 defaultDaw={account.prefs.defaultDaw}
                 onResult={onProofResult}
                 onSendToEscrow={sendToEscrow}
               />
+              )}
               </>
             ) : view === 'ip' ? (
               <>

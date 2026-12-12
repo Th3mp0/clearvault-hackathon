@@ -281,6 +281,13 @@ export const LYRICS_REFERENCES: LyricsReference[] = [
 ];
 
 /** Demo lyrics for the seeded catalogue: Night Drive borrows its chorus from the vault reference. */
+// Instrumental demo masters (Night Drive and the uploads reusing its audio): no vocal line, so no lyrics to check.
+const INSTRUMENTAL_FILES = ['night-drive_master.wav', 'night-drive_demo.wav'];
+export const isInstrumental = (audioUrl?: string) => !!audioUrl && INSTRUMENTAL_FILES.includes(audioUrl.split('/').pop() ?? '');
+export const NO_LYRICS = { ro: 'Această piesă nu conține versuri (Track instrumental).', en: 'This track contains no lyrics (instrumental track).' };
+export const NO_LYRICS_REPORT = { ro: 'N/A — Piesa nu conține versuri', en: 'N/A — The track contains no lyrics' };
+
+// Lyric fixtures for the scripts' engine tests; the UI only prefills them for tracks that have a vocal line.
 export const DEMO_LYRICS: Record<string, string> = {
   'sub-001':
     'Headlights on the highway, I am running out of road\nYour voice on the dashboard is the only thing I know\n\nHold on to the night we were made of\nHold on to the night we were made of\nEvery red signal is a door I never close',

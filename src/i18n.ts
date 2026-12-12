@@ -5,8 +5,8 @@ export type Lang = 'ro' | 'en';
 const en = {
   navCatalogLabel: 'Castings & Catalog',
   navCatalogArtist: 'Open Castings',
-  navLabLabel: 'Casting & Proof Lab',
-  navLabArtist: 'Proof Lab & Stems',
+  navLabLabel: 'Sample Forensics & Clearance',
+  navLabArtist: 'Proof of Human Authorship',
   navIp: 'Plagiarism & IP Lab',
   navDealsLabel: 'Deal Escrow & Legal',
   navDealsArtist: 'Deals & Payouts',
@@ -171,8 +171,8 @@ type Dict = typeof en;
 const ro: Dict = {
   navCatalogLabel: 'Castinguri & Catalog',
   navCatalogArtist: 'Castinguri deschise',
-  navLabLabel: 'Casting & Proof Lab',
-  navLabArtist: 'Proof Lab & Stem-uri',
+  navLabLabel: 'Sample Forensics & Clearance',
+  navLabArtist: 'Proof of Human Authorship',
   navIp: 'Plagiarism & IP Lab',
   navDealsLabel: 'Escrow & Legal',
   navDealsArtist: 'Contracte & Plăți',

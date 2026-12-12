@@ -5,7 +5,7 @@ import { useLang } from '../i18n';
 import SampleForensicsPanel, { useForensicStrings, type AuditEntry, type ForensicRecord } from './SampleForensicsPanel';
 import { stemFilesFor } from './AudioEngineAndTracer';
 import { AI_DETECTOR, CLOUD_ADAPTERS, KNOWN_LICENSORS, LOCAL_REFERENCES } from '../services/externalRecognitionAdapter';
-import { DEMO_LYRICS, LYRICS_REFERENCES, compareLyrics, loadWeights, saveWeights, updateWeights, type LyricsResult } from '../utils/lyricsSimilarity';
+import { DEMO_LYRICS, LYRICS_REFERENCES, NO_LYRICS, compareLyrics, isInstrumental, loadWeights, saveWeights, updateWeights, type LyricsResult } from '../utils/lyricsSimilarity';
 import { osintLookup, type OsintReport } from '../services/lyricsOsint';
 import { SHOWCASE_ID, SHOWCASE_LYRICS } from '../utils/showcaseCase';
 import type { StemKind } from '../utils/sampleForensicsEngine';
@@ -163,11 +163,12 @@ export default function PlagiarismForensicsLab({
   onDecide?: (action: 'approve' | 'hold', reason: string) => void;
   onSendToEscrow: () => void;
 }) {
-  const t = L[useLang().lang];
+  const { lang } = useLang();
+  const t = L[lang];
   const fs = useForensicStrings();
   const [runSignal, setRunSignal] = useState(0);
   const [stem, setStem] = useState<StemKind | null>(null);
-  const [text, setText] = useState(() => (track ? (DEMO_LYRICS[track.id] ?? (track.id === SHOWCASE_ID ? SHOWCASE_LYRICS : '')) : ''));
+  const [text, setText] = useState(() => (track && !isInstrumental(track.audioUrl) ? (DEMO_LYRICS[track.id] ?? (track.id === SHOWCASE_ID ? SHOWCASE_LYRICS : '')) : ''));
   const [lyrics, setLyrics] = useState<LyricsResult | null>(null);
   const [weights, setWeights] = useState(loadWeights);
   const [osint, setOsint] = useState<OsintReport | 'busy' | null>(null);
@@ -177,6 +178,7 @@ export default function PlagiarismForensicsLab({
   if (!track) return null;
   // An artist's selected track may be outside their own list (opened from a label's catalogue): keep it selectable.
   const options = tracks.some((s) => s.id === track.id) ? tracks : [track, ...tracks];
+  const instrumental = isInstrumental(track.audioUrl);
   const checkLyrics = (w = weights) => setLyrics(text.trim() ? compareLyrics(text, LYRICS_REFERENCES, w) : null);
   // A&R decision on the lyric verdict = one calibration step of the blend weights (see updateWeights).
   const decideLyrics = (confirmed: boolean) => {
@@ -200,8 +202,10 @@ export default function PlagiarismForensicsLab({
   };
   const runAll = () => {
     setRunSignal((n) => n + 1);
-    checkLyrics();
-    void runOsint();
+    if (!instrumental) {
+      checkLyrics();
+      void runOsint();
+    }
     if (EXTERNAL) void runLookup();
     else setLookup({ mode: 'demo', state: 'done', rows: [] });
   };
@@ -301,6 +305,12 @@ export default function PlagiarismForensicsLab({
       <section aria-label={t.t2} className={CARD}>
         <h3 className="text-sm font-semibold text-white">{t.t2}</h3>
         <p className="mt-0.5 text-[11px] text-zinc-500">{t.base(LYRICS_REFERENCES.length)} · Smith-Waterman · content-word TF cosine · phonetic cadence · AI stylometry (σ/μ)</p>
+        {instrumental ? (
+          <p role="status" className="mt-3 rounded-xl border border-white/[0.08] bg-[#121214] px-3 py-2 text-sm text-zinc-200">
+            {NO_LYRICS[lang]}
+          </p>
+        ) : (
+        <>
         <label className="mt-3 block text-[11px] text-zinc-400">
           {t.lyrics}
           <textarea
@@ -364,6 +374,8 @@ export default function PlagiarismForensicsLab({
               ))}
             </ol>
           </div>
+        )}
+        </>
         )}
       </section>
 

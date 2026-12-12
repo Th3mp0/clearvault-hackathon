@@ -17,6 +17,7 @@ import { decide } from './ProofLab/decision';
 import { certificateToJson, issueCertificate } from './ProofLab/certificate';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useLang } from '../i18n';
+import { NO_LYRICS, NO_LYRICS_REPORT, isInstrumental } from '../utils/lyricsSimilarity';
 import type { PitchSubmission } from '../types';
 
 export async function verifyAudioAndComputeProof(
@@ -243,7 +244,9 @@ const escapeHtml = (v: string) => v.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '
 // Ecranul Proof Lab: colectează dovezile și le trece prin verifyAudioAndComputeProof. `reviewer` doar pentru conturile Label.
 export default function CastingAndProofLab({ reviewer, track, defaultDaw = '', onResult, onSendToEscrow }: Props) {
     const trackTitle = track?.title;
-    const { t } = useLang();
+    const { t, lang } = useLang();
+    // Which one-click demo filled the form: the human demo is Night Drive, an instrumental (no lyrics to check).
+    const [demoKind, setDemoKind] = useState<keyof typeof DEMOS | null>(null);
     const formRef = useRef<HTMLFormElement>(null);
     const runId = useRef(0);
     const [kycAt, setKycAt] = useState<string | null>(null);
@@ -323,6 +326,7 @@ export default function CastingAndProofLab({ reviewer, track, defaultDaw = '', o
         if (!form) return;
         const d = DEMOS[kind];
         reset();
+        setDemoKind(kind);
         setBusy(true);
         try {
             const [original, master, daw, ...stems] = await Promise.all([
@@ -355,11 +359,13 @@ export default function CastingAndProofLab({ reviewer, track, defaultDaw = '', o
         !!reviewer &&
         result?.verdict === 'needs_review' &&
         reasons.filter((r) => r.severity === 'review').every((r) => r.overridable);
+    const instrumental = demoKind ? demoKind === 'human' : isInstrumental(track?.audioUrl);
+    const lyricsRow: [string, string][] = instrumental ? [[lang === 'ro' ? 'Versuri' : 'Lyrics', NO_LYRICS_REPORT[lang]]] : [];
     const verdictLabel = { verified: t.plVerified, needs_review: t.plReview, quarantined: t.plQuarantined };
 
     return (
         <div className="cv-fade grid gap-6 p-6 text-zinc-100 lg:grid-cols-[minmax(0,380px)_minmax(0,1fr)]">
-            <form ref={formRef} onSubmit={onSubmit} onChange={reset} className={`${CARD} space-y-4 self-start`}>
+            <form ref={formRef} onSubmit={onSubmit} onChange={() => { reset(); setDemoKind(null); }} className={`${CARD} space-y-4 self-start`}>
                 <div>
                     <h2 className="text-base font-semibold">{t.plTitle}</h2>
                     <p className="mt-1 text-xs text-zinc-400">{t.plSub}</p>
@@ -480,6 +486,11 @@ export default function CastingAndProofLab({ reviewer, track, defaultDaw = '', o
                             </span>
                         </div>
 
+                        {instrumental && (
+                            <p role="status" className="rounded-xl border border-white/[0.08] bg-[#121214] px-3 py-2 text-sm text-zinc-200">
+                                {NO_LYRICS[lang]}
+                            </p>
+                        )}
                         <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
                             {[
                                 ['SHA-256 demo', result.originalSha256Hash],
@@ -489,6 +500,7 @@ export default function CastingAndProofLab({ reviewer, track, defaultDaw = '', o
                                 [t.plDawProject, result.dawProject?.details ?? t.plMissingVal],
                                 [t.plMetadata, result.metadata?.verdict ?? '—'],
                                 [t.plTimestamp, result.timestamp ? short(result.timestamp.entryDigest) : t.plNoKyc],
+                                ...lyricsRow,
                             ].map(([k, v]) => (
                                 <div key={k} className="min-w-0">
                                     <dt className="text-xs text-zinc-500">{k}</dt>
@@ -567,6 +579,7 @@ export default function CastingAndProofLab({ reviewer, track, defaultDaw = '', o
                                         [t.plNullTest, result.nullTest?.verdict ?? '—'],
                                         [t.plDawProject, result.dawProject?.details ?? t.plMissingVal],
                                         [t.plTimestamp, result.timestamp?.entryDigest ?? t.plNoKyc],
+                                        ...lyricsRow,
                                     ];
                                     const html = `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(result.certificate.certificateId)}</title><style>body{font:14px/1.5 system-ui,sans-serif;max-width:720px;margin:40px auto;color:#18181b}h1{font-size:20px;margin:0 0 4px}td{padding:6px 8px;border-bottom:1px solid #e4e4e7;vertical-align:top}td:first-child{color:#71717a;width:180px}code{font:12px ui-monospace,monospace;word-break:break-all}</style></head><body><h1>${escapeHtml(t.plCertTitle)}</h1><p>Issued ${new Date().toLocaleString()}</p><table>${rows.map(([k, v]) => `<tr><td>${escapeHtml(k)}</td><td><code>${escapeHtml(v)}</code></td></tr>`).join('')}</table><script>window.print()</script></body></html>`;
                                     downloadBlob(new Blob([html], { type: 'text/html' }), `${result.certificate.certificateId}-receipt.html`);
