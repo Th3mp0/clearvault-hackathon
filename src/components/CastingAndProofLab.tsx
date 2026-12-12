@@ -17,6 +17,7 @@ import { decide } from './ProofLab/decision';
 import { certificateToJson, issueCertificate } from './ProofLab/certificate';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useLang } from '../i18n';
+import { scanCatalog } from './ProofLab/catalogscan';
 
 export async function verifyAudioAndComputeProof(
     input: AudioVerificationInput,
@@ -24,7 +25,9 @@ export async function verifyAudioAndComputeProof(
 ): Promise<AudioVerificationResult> {
     const {
         originalMp3File, masteredFile, stemFiles, dawName, dawProjectFile,
-        kycAccepted, kycAcceptedAt, simulateAiClone = false, reviewDecision = null,
+        kycAccepted, kycAcceptedAt, simulateAiClone = false, reviewDecision = null,catalogScanConsent,
+  simulateCatalogMatch = false,
+  onCatalogProgress,
     } = input;
     const evidenceGaps: EvidenceGap[] = [];
     // Hash-urile, timestamp-ul și certificatul cer Web Crypto, disponibil doar pe HTTPS sau localhost.
@@ -55,13 +58,18 @@ export async function verifyAudioAndComputeProof(
 
     // 3. Null test, proiect DAW și scan de metadate, în paralel
     onStep(2);
-    const [nullTest, dawProject, metadata] = await Promise.all([
+    const [nullTest, dawProject, metadata,catalog] = await Promise.all([
         runStemNullTest(stemFiles, [
             { label: 'original', file: originalMp3File },
             { label: 'master', file: masteredFile },
         ]),
         dawProjectFile ? analyzeDawProject(dawProjectFile) : Promise.resolve(null),
         scanMetadata([originalMp3File, masteredFile, ...stemFiles]),
+        scanCatalog({
+    master: masteredFile, stems: stemFiles,
+    consent: catalogScanConsent, simulateMatch: simulateCatalogMatch,
+    onProgress: onCatalogProgress,
+  }),
     ]);
 
     if (nullTest.verdict === 'fail') evidenceGaps.push('NULL_TEST_FAILED');
@@ -96,7 +104,7 @@ export async function verifyAudioAndComputeProof(
     onStep(4);
     const filenames = `${originalMp3File.name} ${masteredFile.name}`.toLowerCase();
     const aiDetection = simulateAiDetection(masteredSha256Hash, filenames, fpMastered.durationSec, simulateAiClone);
-    const decision = decide({ ai: aiDetection, metadata, nullTest, dawProject, evidenceGaps, review: reviewDecision });
+    const decision = decide({ ai: aiDetection, metadata, nullTest, dawProject, evidenceGaps, review: reviewDecision, catalog });
 
     // 6. Certificat semnat, ultimul pas
     onStep(5);
@@ -119,6 +127,7 @@ export async function verifyAudioAndComputeProof(
         timestamp,
         decision,
         evidenceGaps,
+        catalog,
     });
 
     return {
@@ -134,6 +143,7 @@ export async function verifyAudioAndComputeProof(
         decision,
         certificate,
         isAiQuarantined: decision.verdict === 'quarantined',
+        catalog,
         // „C2PA” doar dacă există un manifest; semnătura lui tot nu e validată criptografic (vezi metadatescan).
         c2paVerified: decision.verdict === 'verified' && metadata.files.some((f) => f.c2paManifestPresent),
     };
@@ -156,7 +166,21 @@ const VERDICT_STYLE: Record<Verdict, string> = {
 const SEVERITY_DOT = { block: 'bg-red-400', review: 'bg-amber-400', info: 'bg-zinc-500' } as const;
 
 const short = (hash: string) => (hash ? `${hash.slice(0, 10)}…${hash.slice(-6)}` : '—');
-
+function formatCatalogSummary(catalog: AudioVerificationResult['catalog']): string {
+    if (!catalog) return '—';
+    if (catalog.state === 'skipped') return `Skipped (${catalog.reason})`;
+    if (catalog.state === 'unavailable') {
+        const err = catalog.errors?.[0];
+        return `Unavailable: ${catalog.reason}${err ? ` — ${err}` : ''}`;
+    }
+    const matches = catalog.result.matches ?? [];
+    if (matches.length === 0) {
+        return `${catalog.state.toUpperCase()} · 0 matches (${catalog.result.clipsScanned} clips scanned)`;
+    }
+    return `${catalog.state.toUpperCase()} · ${matches.length} match(es): ${matches
+        .map((m) => `${m.title} – ${m.artist} (${Math.round(m.score * 100)}%)`)
+        .join(', ')}`;
+}
 // Fișiere audio reale generate de scripts/generate-demo-audio.mjs și servite din public/audio.
 const AUDIO = `${import.meta.env.BASE_URL}audio/`;
 const DEMOS = {
@@ -247,6 +271,9 @@ export default function CastingAndProofLab({ reviewer, trackTitle, defaultDaw = 
                     kycAcceptedAt: kyc,
                     simulateAiClone: fd.get('simulateAi') === 'on',
                     reviewDecision,
+                    simulateCatalogMatch: false,
+                    catalogScanConsent: true,
+                    
                 },
                 (i) => id === runId.current && setStep(i),
             );
@@ -417,6 +444,7 @@ export default function CastingAndProofLab({ reviewer, trackTitle, defaultDaw = 
                                 [t.plDawProject, result.dawProject?.details ?? t.plMissingVal],
                                 [t.plMetadata, result.metadata?.verdict ?? '—'],
                                 [t.plTimestamp, result.timestamp ? short(result.timestamp.entryDigest) : t.plNoKyc],
+                                ['Catalog Scan (ACRCloud)', formatCatalogSummary(result.catalog)],
                             ].map(([k, v]) => (
                                 <div key={k} className="min-w-0">
                                     <dt className="text-xs text-zinc-500">{k}</dt>

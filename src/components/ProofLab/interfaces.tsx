@@ -1,5 +1,6 @@
 import type { StemTrack } from "../../types";
 import type { fingerprintForManifest } from "./audiofingerprint";
+import type { CatalogCertificateSummary, CatalogScanOutcome, CatalogScanProgress } from "./catalogscan";
 
 export interface AudioFingerprint {
   algorithm: 'clearvault-fp-v1';
@@ -35,10 +36,13 @@ export interface AudioVerificationInput {
   simulateAiClone?: boolean; // Optional: flag pentru butonul "Simulate AI Voice Clone Quarantine"
   kycAccepted: boolean;
   kycAcceptedAt: string | null; // setat în UI la bifarea checkbox-ului
-stemFiles: File[];                 // dacă StemTrack conține File: stems.map((s) => s.file)
+  stemFiles: File[];                 // dacă StemTrack conține File: stems.map((s) => s.file)
   dawName: string;
   dawProjectFile: File | null;
   reviewDecision?: ReviewDecision | null; // setat doar după aprobarea unui reviewer
+  catalogScanConsent: boolean;       // checkbox in the UI
+  simulateCatalogMatch?: boolean;    // stage demo button, mock backend only
+  onCatalogProgress?: (p: CatalogScanProgress) => void;
 }
 
 
@@ -50,12 +54,13 @@ export interface AudioVerificationResult {
   evidenceGaps: EvidenceGap[];
   verdict: Verdict;
   timestamp: TimestampAttestation | null;
-nullTest: NullTestResult;
+  nullTest: NullTestResult;
   dawProject: DawProjectAnalysis | null;
-metadata: MetadataScanResult;
+  metadata: MetadataScanResult;
   aiDetection: AiDetectionResult;
   decision: DecisionResult;
   certificate: SignedCertificate;
+  catalog: CatalogScanOutcome;
 }
 
 export type Verdict = 'verified' | 'needs_review' | 'quarantined';
@@ -255,7 +260,7 @@ export type ReasonSeverity = 'block' | 'review' | 'info';
 export interface DecisionReason {
   code: string;
   severity: ReasonSeverity;
-  source: 'ai_detection' | 'metadata' | 'null_test' | 'daw_project' | 'fingerprint' | 'kyc' | 'human_review';
+  source: 'ai_detection' | 'metadata' | 'null_test' | 'daw_project' | 'fingerprint' | 'kyc' | 'human_review' | 'catalog';
   message: string;
   overridable: boolean;
 }
@@ -279,6 +284,7 @@ export interface DecisionInput {
   dawProject: DawProjectAnalysis | null;
   evidenceGaps: EvidenceGap[];
   review: ReviewDecision | null;
+  catalog: CatalogScanOutcome;   // <-- nou
 }
 export interface CertificatePayload {
   type: 'clearvault-proof-certificate-v1';
@@ -307,6 +313,7 @@ export interface CertificatePayload {
     metadata: { verdict: MetadataScanResult['verdict']; findingCodes: string[]; watermarkDetection: string };
     aiDetection: { score: number; modelVersion: string; isSimulation: boolean; windowScores: AiDetectionResult['windowScores'] };
     kyc: { accepted: boolean; acceptedAt: string | null };
+    catalogScan: CatalogCertificateSummary;
   };
   timestampEntryDigest: string | null;
   toolVersions: Record<string, string>;
@@ -337,4 +344,5 @@ export interface CertificateInput {
   timestamp: TimestampAttestation | null;
   decision: DecisionResult;
   evidenceGaps: string[];
+  catalog: CatalogScanOutcome;
 }

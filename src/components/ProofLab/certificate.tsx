@@ -1,4 +1,5 @@
 import { fromBase64, sha256Text, stableStringify, toBase64 } from "./audiofingerprint";
+import { catalogForCertificate } from "./catalogscan";
 import type { CertificateInput, CertificatePayload, SignedCertificate } from "./interfaces";
 
 
@@ -31,7 +32,8 @@ async function getPlatformKey(): Promise<{ privateKey: CryptoKey; publicJwk: Jso
 }
 
 export async function issueCertificate(input: CertificateInput): Promise<SignedCertificate> {
-  const { decision, ai, dawProject, nullTest, metadata } = input;
+  const { decision, ai, dawProject, nullTest, metadata, catalog } = input;
+  const catalogSummary = catalogForCertificate(catalog);
 
   const disclaimers = [
     'Certificat autoatestat, semnat cu o cheie de demonstrație păstrată în browser. În producție cheia stă pe server sau în HSM.',
@@ -41,6 +43,16 @@ export async function issueCertificate(input: CertificateInput): Promise<SignedC
   if (ai.isSimulation) disclaimers.push(`Scorul AI provine din simulatorul ${ai.modelVersion}, nu dintr-un detector real.`);
   if (metadata.watermarkDetection.status === 'not_available') {
     disclaimers.push('Detecția watermark-urilor generatoarelor nu a fost efectuată.');
+  }
+  if (catalogSummary.state === 'skipped' || catalogSummary.state === 'unavailable') {
+    disclaimers.push('Scanarea cataloagelor de înregistrări existente nu a fost efectuată; absența ei nu dovedește originalitatea.');
+  } else {
+    disclaimers.push(
+      'Scanarea cataloagelor acoperă doar fragmentele eșantionate. Lipsa unei potriviri nu dovedește originalitatea, iar o potrivire indică similaritate, nu încălcare de drepturi.'
+    );
+    if (catalogSummary.isSimulation) {
+      disclaimers.push('Rezultatul scanării cataloagelor provine dintr-o simulare, nu dintr-un serviciu real de recunoaștere.');
+    }
   }
 
   const payload: CertificatePayload = {
@@ -94,6 +106,7 @@ export async function issueCertificate(input: CertificateInput): Promise<SignedC
         isSimulation: ai.isSimulation,
         windowScores: ai.windowScores,
       },
+      catalogScan: catalogSummary,
       kyc: { accepted: input.kycAccepted, acceptedAt: input.kycAcceptedAt },
     },
     timestampEntryDigest: input.timestamp?.entryDigest ?? null,
@@ -102,6 +115,7 @@ export async function issueCertificate(input: CertificateInput): Promise<SignedC
       nullTest: nullTest.algorithm,
       metadataScan: metadata.algorithm,
       aiDetection: ai.modelVersion,
+      catalogScan: catalogSummary.algorithm ?? 'not_performed',
       policy: decision.policyVersion,
     },
     disclaimers,

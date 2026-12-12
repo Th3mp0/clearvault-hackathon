@@ -29,6 +29,7 @@ export function decide(input: DecisionInput): DecisionResult {
       source: 'ai_detection',
       message: `Scor AI ${ai.trackScore}/100, peste pragul de carantină (${POLICY.quarantineAt}).`,
       overridable: false,
+      
     });
   } else if (ai.trackScore >= POLICY.reviewAt) {
     reasons.push({
@@ -47,6 +48,7 @@ export function decide(input: DecisionInput): DecisionResult {
       source: 'metadata',
       message: `${f.filename}: ${f.detail}`,
       overridable: f.severity !== 'critical',
+      
     });
   }
 
