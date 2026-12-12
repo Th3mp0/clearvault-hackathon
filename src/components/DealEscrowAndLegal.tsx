@@ -36,6 +36,7 @@ import {
   Stamp,
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
+import { annexAJson, writeClearanceAnnex, type SampleClearanceAnnex } from '../utils/clearanceAnnexPdf';
 import JSZip from 'jszip';
 import type { PitchSubmission } from '../types';
 
@@ -46,6 +47,8 @@ export interface DealEscrowAndLegalProps {
   onClearTrack?: (trackId: string) => void;
   onTrackCleared?: (trackId: string, receipt: ClearedReceipt) => void;
   showTutorialByDefault?: boolean;
+  /** Forensic sample-clearance receipt: Annex A of the contract PDF, the ZIP manifest and the JSON inspector. */
+  sampleClearance?: SampleClearanceAnnex;
 }
 
 export type EntityKind = 'PFA' | 'SRL' | 'INDIVIDUAL';
@@ -1960,6 +1963,7 @@ export default function DealEscrowAndLegal({
   onClearTrack,
   onTrackCleared,
   showTutorialByDefault = false,
+  sampleClearance,
 }: DealEscrowAndLegalProps) {
   const [localSelectedId, setLocalSelectedId] = useState<string | null>(null);
   const escrowTimerRef = useRef<number | null>(null);
@@ -2548,6 +2552,8 @@ export default function DealEscrowAndLegal({
       { align: 'center' }
     );
 
+    // Annex A always closes the contract; tracks without a scan get an explicit "no report yet" page.
+    writeClearanceAnnex(doc, sampleClearance, `${track.title} · ${track.creatorName} · ${entityType} ${normalizedTax}`);
     return doc;
   };
 
@@ -2597,6 +2603,7 @@ export default function DealEscrowAndLegal({
           taxRegime,
           withholdingTaxRate: taxRegime === 'RO_INDIVIDUAL' ? INDIVIDUAL_WITHHOLDING_RATE : 0,
         },
+        annexA: annexAJson(sampleClearance),
         financials: {
           currency: 'EUR',
           grossEscrowEur: grossEur,
@@ -3061,6 +3068,7 @@ export default function DealEscrowAndLegal({
                 },
                 escrowState: isTrackCleared ? 'SEALED_CLEARED' : 'DRAFT_PENDING',
                 receiptId: receipt?.transactionId ?? null,
+                annexA: annexAJson(sampleClearance),
               },
               null,
               2

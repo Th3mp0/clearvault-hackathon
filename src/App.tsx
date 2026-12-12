@@ -5,6 +5,7 @@ import type { AudioVerificationResult } from './components/ProofLab/interfaces';
 import type { CastingBrief, PitchSubmission, StemTrack, UserRole } from './types';
 import { setLang, useLang } from './i18n';
 import SampleForensicsPanel, { DecisionControls, clearanceStatus, useForensicStrings, type AuditEntry, type ForensicRecord } from './components/SampleForensicsPanel';
+import type { SampleClearanceAnnex } from './utils/clearanceAnnexPdf';
 
 // The two heavy modules load on first visit, keeping them out of the initial bundle.
 const CastingAndProofLab = lazy(() => import('./components/CastingAndProofLab'));
@@ -183,7 +184,7 @@ const EXTRA = {
     clearance: 'Clearance sample & copyright',
     clearanceNone: 'Scanarea forensică nu a fost rulată',
     receiptJson: 'Manifest C2PA (JSON-LD)',
-    receiptAddendum: 'Anexă contract (print → PDF)',
+    receiptAddendum: 'Anexa A contract (PDF)',
     warranty: 'Garanție anti-încălcare: Cedentul garantează că opera nu conține sample-uri, loop-uri sau înregistrări ale terților în afara celor listate și licențiate mai jos, și despăgubește Cesionarul pentru orice pretenție de drept de autor sau drepturi conexe.',
     tax: { SRL: 'SRL — factură B2B; impozitul (micro/profit) este declarat de entitate.', PFA: 'PFA — factură; impozit pe venit 10% și CAS/CASS declarate de PFA.', INDIVIDUAL: 'PF — reținere la sursă: impozit 10% din venitul net din drepturi de autor + CASS.' } as Record<Entity, string>,
   },
@@ -272,7 +273,7 @@ const EXTRA = {
     clearance: 'Sample & copyright clearance',
     clearanceNone: 'Forensic scan not run yet',
     receiptJson: 'C2PA manifest (JSON-LD)',
-    receiptAddendum: 'Contract addendum (print → PDF)',
+    receiptAddendum: 'Contract Annex A (PDF)',
     warranty: 'Anti-infringement warranty: the Assignor warrants the work contains no third-party samples, loops or recordings other than those listed and licensed below, and indemnifies the Assignee against any copyright or neighbouring-rights claim.',
     tax: { SRL: 'SRL — B2B invoice; corporate tax (micro/profit) declared by the entity.', PFA: 'PFA — invoice; 10% income tax and CAS/CASS declared by the PFA.', INDIVIDUAL: 'PF — withheld at source: 10% tax on net copyright income + CASS.' } as Record<Entity, string>,
   },
@@ -685,6 +686,7 @@ export default function App() {
   };
 
   const activeTrack = submissions.find((s) => s.id === activeId) ?? null;
+  const escrowAnnex = useClearanceAnnex(activeTrack, activeTrack ? forensics[activeTrack.id] : undefined, activeTrack ? (audit[activeTrack.id] ?? []) : []);
   // A track carries the watermark settings of the artist who owns it; unknown owners get the defaults.
   const watermark =
     (activeTrack && accounts.find((a) => a.role === 'CREATOR_B2B' && a.name === activeTrack.creatorName)?.prefs.wm) ?? DEFAULT_WM;
@@ -860,7 +862,7 @@ export default function App() {
                 {initials(account.name)}
               </span>
               <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-semibold text-white">{account.name}</p>
+                <p className="break-words text-sm font-semibold text-white">{account.name}</p>
                 <p className="text-[11px] text-zinc-400">
                   {entityLabel(t, account.entity)}
                   {account.taxId && <span className="font-mono tabular-nums"> · {account.taxId}</span>}
@@ -996,6 +998,7 @@ export default function App() {
               {activeTrack && <ClearanceBanner track={activeTrack} record={forensics[activeTrack.id]} audit={audit[activeTrack.id] ?? []} />}
               <DealEscrowAndLegal
                 activeTrack={activeTrack}
+                sampleClearance={escrowAnnex}
                 availableTracks={submissions}
                 onSelectTrack={(tr) => selectTrack(tr.id)}
                 onClearTrack={(trackId) => {
@@ -1070,12 +1073,40 @@ export default function App() {
   );
 }
 
-const escapeHtml = (v: string) => v.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 function downloadText(name: string, type: string, text: string) {
   const url = URL.createObjectURL(new Blob([text], { type }));
   const a = Object.assign(document.createElement('a'), { href: url, download: name });
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+// Forensic receipt in contract form: shared by the Escrow banner's Annex A PDF and the Escrow contract itself.
+function useClearanceAnnex(track: PitchSubmission | null, record: ForensicRecord | undefined, audit: AuditEntry[]): SampleClearanceAnnex | undefined {
+  const x = useX();
+  const fstr = useForensicStrings();
+  if (!track || !record) return undefined;
+  const st0 = clearanceStatus(track, record, audit);
+  const label = st0 === 'none' ? x.clearanceNone : fstr.status[st0];
+  return {
+      auditedAt: new Date(record.at).toISOString(),
+      status: label,
+      score: record.score,
+      nullDb: record.nullDb,
+      declaration: record.declaration,
+      masterSha: record.masterSha,
+      stems: record.stems.map((st) => ({
+        kind: st.kind,
+        sha256: st.sha256,
+        verdict: st.licensed ? 'licensed' : st.match.verdict,
+        similarity: Math.round(st.match.total * 100),
+        semitones: st.match.semitones,
+        reference: st.match.verdict === 'clear' ? null : st.match.referenceId,
+      })),
+      license: record.cert ? `${record.cert.licensor} · ${record.cert.pack} · ${record.cert.licenseId} · ${record.cert.licensee}${record.cert.valid ? '' : ' (invalid)'}` : null,
+      warranty: x.warranty,
+      taxClause: x.tax[track.entityType],
+      audit: audit.map((a) => `${new Date(a.at).toISOString()} · ${a.reviewer} (${a.role}) · ${a.action} — ${a.reason}`),
+  };
 }
 
 // Escrow's view of the forensic receipt: clearance pill plus the C2PA manifest and contract addendum carrying it.
@@ -1121,23 +1152,16 @@ function ClearanceBanner({ track, record, audit }: { track: PitchSubmission; rec
         },
       ],
     };
-  const addendum = () => {
-    if (!record) return;
-    const rows = record.stems
-      .map((st) => `<tr><td>${st.kind}</td><td>${escapeHtml(st.licensed ? 'licensed' : st.match.verdict)}</td><td class="n">${Math.round(st.match.total * 100)}%</td><td class="mono">${st.sha256}</td></tr>`)
-      .join('');
-    const log = audit.map((a) => `<li>${escapeHtml(new Date(a.at).toISOString())} · ${escapeHtml(a.reviewer)} (${escapeHtml(a.role)}) · ${a.action} — ${escapeHtml(a.reason)}</li>`).join('');
-    downloadText(
-      `clearance-addendum-${track.id}.html`,
-      'text/html',
-      `<!doctype html><meta charset="utf-8"><title>${escapeHtml(x.clearance)} — ${escapeHtml(track.title)}</title>
-<style>body{font:13px/1.5 system-ui,sans-serif;max-width:760px;margin:32px auto;color:#18181b}td,th{border-bottom:1px solid #e4e4e7;padding:4px 6px;text-align:left}.mono{font:10px ui-monospace,monospace;word-break:break-all}.n{font-variant-numeric:tabular-nums}</style>
-<h1>${escapeHtml(x.clearance)}</h1><p><b>${escapeHtml(track.title)}</b> · ${escapeHtml(track.creatorName)} · ${escapeHtml(track.entityType)} ${escapeHtml(track.taxId)}</p>
-<p>${escapeHtml(label)} · score <span class="n">${record.score}/100</span> · null test <span class="n">${record.nullDb === null ? '—' : record.nullDb.toFixed(1) + ' dB'}</span></p>
-<p class="mono">Master SHA-256: ${record.masterSha}</p><table><tr><th>Stem</th><th>Verdict</th><th>Sim.</th><th>SHA-256</th></tr>${rows}</table>
-<h2>Warranty</h2><p>${escapeHtml(x.warranty)}</p><h2>Tax</h2><p>${escapeHtml(x.tax[track.entityType])}</p>${log ? `<h2>Audit</h2><ol>${log}</ol>` : ''}
-<script>window.onload=()=>window.print()</script>`,
-    );
+  const annex = useClearanceAnnex(track, record, audit);
+  const addendum = async () => {
+    const a = annex;
+    if (!a) return;
+    // Loaded on click: jsPDF stays out of the main bundle (Escrow's lazy chunk already carries it).
+    const [{ jsPDF }, { writeClearanceAnnex }] = await Promise.all([import('jspdf'), import('./utils/clearanceAnnexPdf')]);
+    const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+    writeClearanceAnnex(doc, a, `${track.title} · ${track.creatorName} · ${track.entityType} ${track.taxId}`);
+    doc.deletePage(1);
+    doc.save(`clearance-annex-${track.id}.pdf`);
   };
   return (
     <div className="mx-6 mt-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/[0.08] bg-[#18181B] px-5 py-3">
@@ -1151,7 +1175,7 @@ function ClearanceBanner({ track, record, audit }: { track: PitchSubmission; rec
           <button type="button" onClick={() => downloadText(`c2pa-clearance-${track.id}.jsonld`, 'application/ld+json', JSON.stringify(manifest(), null, 2))} className={GHOST_BTN}>
             {x.receiptJson}
           </button>
-          <button type="button" onClick={addendum} className={GHOST_BTN}>
+          <button type="button" onClick={() => void addendum()} className={GHOST_BTN}>
             {x.receiptAddendum}
           </button>
         </div>
@@ -1285,8 +1309,8 @@ function CompareModal({
                 const isPlaying = player.trackId === s.id && player.playing;
                 return (
                   <th key={s.id} className="px-2 pb-3 text-left align-top">
-                    <p className="truncate font-bold text-white">{s.title}</p>
-                    <p className="truncate text-xs font-medium text-[#4F86F7]">{s.creatorName}</p>
+                    <p className="break-words font-bold text-white">{s.title}</p>
+                    <p className="break-words text-xs font-medium text-[#4F86F7]">{s.creatorName}</p>
                     <button type="button" onClick={() => onPlay(s.id)} className={`mt-2 inline-flex items-center gap-1.5 ${GHOST_BTN} ${isPlaying ? 'cv-pulse border-[#2563EB]' : ''}`}>
                       {isPlaying ? <Pause className="size-3 fill-current" /> : <Play className="size-3 fill-current" />}
                       {i === 0 ? x.playA : x.playB}
@@ -1880,11 +1904,11 @@ function CastingMeta({ c }: { c: CastingBrief }) {
         style={{ backgroundImage: `url(${import.meta.env.BASE_URL}images/vault-banner.svg)`, backgroundPosition: `${Math.abs(hashCode(c.id)) % 100}% 50%` }}
       />
       <div className="flex items-center justify-between gap-2">
-        <p className="truncate text-xs font-semibold text-[#4F86F7]">{c.labelName}</p>
+        <p className="break-words text-xs font-semibold text-[#4F86F7]">{c.labelName}</p>
         <MoodBadge mood={moodOf(c.genre)} />
       </div>
       <h3 className="mt-1 text-[15px] font-semibold text-white">{c.title}</h3>
-      <p className="mt-0.5 truncate text-xs text-zinc-400">{c.genre}</p>
+      <p className="mt-0.5 break-words text-xs text-zinc-400">{c.genre}</p>
       <div className="mt-3 flex flex-wrap gap-1.5">
         <span className={PILL}>{EUR.format(c.budgetEur)}</span>
         <span className={PILL}>{c.targetBpm} BPM</span>
@@ -1965,7 +1989,7 @@ function PitchList({
 
             <div className="min-w-0 flex-1">
               <div className="flex min-w-0 items-center gap-2">
-                <h3 className="truncate text-[15px] font-bold text-white">{s.title}</h3>
+                <h3 className="break-words text-[15px] font-bold text-white">{s.title}</h3>
                 <span className={PILL}>{s.bpm || '—'} BPM</span>
                 <StatusPill s={s} proof={(review?.proofOk ?? proofOk)[s.id]} />
                 <span className={`${PILL} font-mono`}>{s.watermarkHexId}</span>
@@ -1976,7 +2000,7 @@ function PitchList({
                 const clearance = clearanceOf(s, (review?.proofOk ?? proofOk)[s.id]);
                 return (
                   <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-                    <span className="truncate font-medium text-[#4F86F7]">{s.creatorName}</span>
+                    <span className="break-words font-medium text-[#4F86F7]">{s.creatorName}</span>
                     {brief && <MoodBadge mood={moodOf(brief.genre)} />}
                     <span className={`tabular-nums ${CLEARANCE_TONE[clearance]}`}>{clearance === 'quarantine' && fx[s.id]?.unlicensed ? x.sampleLine : x.match(briefMatch(s, brief), clearance, s.stems.length, !!pkgs[s.id])}</span>
                   </div>
@@ -2464,7 +2488,7 @@ function SubmitPitchModal({
             <ul className="mt-2 space-y-1">
               {stems.extra.map((f, i) => (
                 <li key={`${f.name}-${i}`} className="flex items-center gap-2 text-xs text-zinc-300">
-                  <span className="truncate">{f.name}</span>
+                  <span className="break-all">{f.name}</span>
                   <span className="text-zinc-500 tabular-nums">{fmtSize(f.size)}</span>
                   <RemoveBtn name={f.name} onClick={() => setStems((p) => ({ ...p, extra: p.extra.filter((_, j) => j !== i) }))} />
                 </li>
@@ -2560,7 +2584,7 @@ function FileSlot({ label, hint, accept, file, onChange }: { label: string; hint
       className={`col-span-2 rounded-xl border border-dashed p-3 sm:col-span-1 ${file ? 'border-emerald-400/30 bg-emerald-400/[0.04]' : 'border-white/[0.12] bg-black/20'}`}
     >
       <div className="flex items-center justify-between gap-2">
-        <p className="min-w-0 truncate text-xs font-semibold text-zinc-200">{label}</p>
+        <p className="min-w-0 break-words text-xs font-semibold text-zinc-200">{label}</p>
         {!file && (
           <label className={`shrink-0 cursor-pointer focus-within:ring-2 focus-within:ring-[#2563EB] ${GHOST_BTN}`}>
             {x.chooseFile}
@@ -2580,7 +2604,7 @@ function FileSlot({ label, hint, accept, file, onChange }: { label: string; hint
       {hint && <p className="mt-1 text-[11px] text-zinc-500">{hint}</p>}
       {file && (
         <p className="mt-1.5 flex min-w-0 items-center gap-2 text-xs">
-          <span className="truncate text-zinc-200">{file.name}</span>
+          <span className="break-all text-zinc-200">{file.name}</span>
           <span className="shrink-0 text-zinc-500 tabular-nums">{fmtSize(file.size)}</span>
           <RemoveBtn name={file.name} onClick={() => onChange(null)} />
         </p>

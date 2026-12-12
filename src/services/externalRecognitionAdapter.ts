@@ -116,6 +116,26 @@ const pex: RecognitionAdapter = {
 
 export const CLOUD_ADAPTERS: RecognitionAdapter[] = [acrcloud, audd, pex];
 
+// ---- AI vocal-clone detector (Suno / Udio / voice-clone forensics) ----------------------------
+// Looks for > 16 kHz vocoder phase-coherence artefacts, flattened MFCC variance and C2PA assertions. That needs the
+// full-band 44.1/48 kHz file and a trained model, so it runs behind a relay: POST the vocal stem to
+// VITE_AI_DETECTOR_URL, which answers { aiProbability: 0–1, c2paVerified: boolean | null }.
+
+export type AiDetection = { aiProbability: number; c2paVerified: boolean | null };
+
+export const AI_DETECTOR = {
+  label: 'AI vocal-clone detector',
+  configured: !!env.VITE_AI_DETECTOR_URL,
+  async detect(vocal: Blob): Promise<AiDetection> {
+    const res = await fetch(env.VITE_AI_DETECTOR_URL ?? '', { method: 'POST', body: vocal, headers: { 'Content-Type': vocal.type || 'audio/wav' } });
+    if (!res.ok) throw new Error(`AI detector HTTP ${res.status}`);
+    const body = (await res.json()) as Partial<AiDetection>;
+    const p = Number(body.aiProbability);
+    if (!Number.isFinite(p)) throw new Error('AI detector: no aiProbability');
+    return { aiProbability: Math.min(1, Math.max(0, p)), c2paVerified: typeof body.c2paVerified === 'boolean' ? body.c2paVerified : null };
+  },
+};
+
 // ---- Sample licence certificates ------------------------------------------------------------
 
 export type LicenseCertificate = {
@@ -128,6 +148,9 @@ export type LicenseCertificate = {
   expires?: string; // ISO date
   readable: boolean; // false: a PDF / image the browser cannot read fields from → manual review
 };
+
+/** Licensors whose certificates the A&R desk accepts. */
+export const KNOWN_LICENSORS = ['Splice Sounds', 'Tracklib', 'Loopcloud', 'Global Records'];
 
 export type CertificateCheck = { valid: boolean; problems: string[] };
 
@@ -150,6 +173,7 @@ export function checkCertificate(cert: LicenseCertificate, account: { name: stri
   if (!cert.readable) problems.push('unreadable');
   else {
     if (!cert.licensor || !cert.licenseId) problems.push('fields');
+    else if (!KNOWN_LICENSORS.some((l) => l.toLowerCase() === cert.licensor.trim().toLowerCase())) problems.push('licensor');
     if (cert.licensee.trim().toLowerCase() !== account.name.trim().toLowerCase()) problems.push('licensee');
     if (cert.entity && cert.entity !== account.entity) problems.push('entity');
     if (cert.expires && new Date(cert.expires) < today) problems.push('expired');

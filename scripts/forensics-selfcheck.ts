@@ -1,7 +1,7 @@
 // Assert-based check of the forensics engine on the bundled demo audio. Run: node scripts/forensics-selfcheck.ts
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { analyzeStem, chromaMatch, fft, nullResidualDb, prepareReference, type StemKind } from '../src/utils/sampleForensicsEngine.ts';
+import { analyzeStem, chromaMatch, fft, frameFeatures, nullResidualDb, prepareReference, type StemKind } from '../src/utils/sampleForensicsEngine.ts';
 
 const A = new URL('../public/audio/', import.meta.url);
 // 16-bit PCM mono WAV at 22.05 kHz, as written by generate-demo-audio.mjs.
@@ -21,6 +21,12 @@ assert.equal(Math.round(Math.hypot(re[64], im[64])), 1024);
 const c = Float32Array.from({ length: 12 }, (_, i) => [1, 0, 0.5, 0, 0.8, 0, 0, 0.6, 0, 0.2, 0, 0][i]);
 const up2 = Float32Array.from({ length: 12 }, (_, i) => c[(i + 10) % 12]);
 assert.equal(chromaMatch(c, up2).semitones, 2);
+// Descriptors: a full-scale 1 kHz sine at 22.05 kHz has RMS ≈ −3 dBFS and ZCR ≈ 2·1000/22050; flux ≈ 0 when steady.
+const sine = Float32Array.from({ length: 22050 }, (_, n) => Math.sin((2 * Math.PI * 1000 * n) / 22050));
+const feat = frameFeatures(sine);
+assert.ok(Math.abs(feat.rmsDb + 3.01) < 0.1, `rms ${feat.rmsDb}`);
+assert.ok(Math.abs(feat.zcr - 2000 / 22050) < 0.002, `zcr ${feat.zcr}`);
+assert.ok(feat.flux < 0.01, `flux ${feat.flux}`);
 
 const refs = [
   prepareReference('SPL-94821', wav('refs/splice_midnight-noir-vox_loop04.wav')),

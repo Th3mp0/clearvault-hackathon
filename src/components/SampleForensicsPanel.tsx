@@ -8,25 +8,30 @@ import {
   NULL_PASS_DB,
   analyzeStem,
   clearanceScore,
+  frameFeatures,
   monoSum,
   nullResidualDb,
   peaks,
   prepareReference,
+  type FrameFeatures,
   type StemKind,
   type StemMatch,
 } from '../utils/sampleForensicsEngine';
 import {
+  AI_DETECTOR,
   CLOUD_ADAPTERS,
   LOCAL_REFERENCES,
   certificateCovers,
   checkCertificate,
   readCertificate,
+  type AiDetection,
   type CertificateCheck,
   type CloudMatch,
   type LicenseCertificate,
 } from '../services/externalRecognitionAdapter';
 
-export type ForensicStem = { kind: StemKind; sha256: string; match: StemMatch; licensed: boolean; wave: number[]; duration: number };
+// features / ai are optional: records saved before they existed still load.
+export type ForensicStem = { kind: StemKind; sha256: string; match: StemMatch; licensed: boolean; wave: number[]; duration: number; features?: FrameFeatures };
 export type ForensicRecord = {
   at: number;
   declaration: 'original' | 'licensed';
@@ -38,6 +43,7 @@ export type ForensicRecord = {
   unlicensed: number;
   advisories: number;
   cloud: CloudMatch[];
+  ai?: AiDetection;
 };
 export type AuditEntry = { reviewer: string; role: string; at: number; action: 'approve' | 'hold'; reason: string };
 
@@ -82,6 +88,7 @@ const S = {
       licensee: 'Licențiatul nu corespunde contului care trimite piesa',
       entity: 'Entitatea (SRL/PFA/PF) nu corespunde contului',
       expired: 'Licența a expirat',
+      licensor: 'Licențiator necunoscut (acceptăm Splice Sounds, Tracklib, Loopcloud, Global Records)',
     } as Record<string, string>,
     run: 'Rulează scanarea forensică',
     running: 'Se analizează stem-urile…',
@@ -103,6 +110,9 @@ const S = {
     v: { flag: 'FLAG · carantină', advisory: 'ADVISORY — suprapunere loop percuție (neblocant)', clear: 'Curat', licensed: 'Licențiat (certificat valid)' },
     undeclared: 'Sample nedeclarat',
     semis: (n: number) => (n === 0 ? 'fără transpunere' : `${n > 0 ? '+' : ''}${n} semitonuri`),
+    harmonic: (p: string, n: number) => `${p} potrivire armonică · ${n === 0 ? 'fără transpunere' : `pitch shift detectat: ${n > 0 ? '+' : ''}${n} semitonuri`}`,
+    features: 'Descriptori',
+    ai: (p: number, c: boolean | null) => `Detector voce AI: ${p}% probabilitate clonă${c === null ? '' : c ? ' · C2PA valid' : ' · fără C2PA'}`,
     playA: 'A · Stem marcat',
     playB: 'B · Referință',
     ab: 'Ascultă stem marcat vs. referință',
@@ -143,6 +153,7 @@ const S = {
       licensee: 'Licensee does not match the submitting account',
       entity: 'Entity (SRL/PFA/PF) does not match the account',
       expired: 'License expired',
+      licensor: 'Unknown licensor (accepted: Splice Sounds, Tracklib, Loopcloud, Global Records)',
     } as Record<string, string>,
     run: 'Run forensic scan',
     running: 'Analysing stems…',
@@ -164,6 +175,9 @@ const S = {
     v: { flag: 'FLAG · quarantine', advisory: 'ADVISORY — Percussive Loop Overlap (Non-Blocking)', clear: 'Clear', licensed: 'Licensed (valid certificate)' },
     undeclared: 'Undeclared sample',
     semis: (n: number) => (n === 0 ? 'no transposition' : `${n > 0 ? '+' : ''}${n} semitones`),
+    harmonic: (p: string, n: number) => `${p} Harmonic Match · ${n === 0 ? 'no transposition' : `${n > 0 ? '+' : ''}${n} semitones pitch shift detected`}`,
+    features: 'Descriptors',
+    ai: (p: number, c: boolean | null) => `AI vocal detector: ${p}% clone probability${c === null ? '' : c ? ' · C2PA valid' : ' · no C2PA'}`,
     playA: 'A · Flagged stem',
     playB: 'B · Reference',
     ab: 'Play flagged stem vs. reference',
@@ -343,6 +357,7 @@ export default function SampleForensicsPanel({
           licensed: match.verdict === 'flag' && !!validCert && !!ref && certificateCovers(validCert, ref),
           wave: normalizedPeaks(st.samples),
           duration: st.samples.length / ANALYSIS_SR,
+          features: frameFeatures(st.samples),
         };
       });
       const nullDb = nullResidualDb(master.samples, stems.map((st) => st.samples));
@@ -351,8 +366,11 @@ export default function SampleForensicsPanel({
       for (const a of CLOUD_ADAPTERS.filter((c) => c.configured)) {
         if (master.bytes.byteLength <= 10_000_000) cloud.push(...(await a.recognize(new Blob([master.bytes])).catch(() => [])));
       }
+      const vocals = stems[KINDS.indexOf('Vocals')];
+      const ai = AI_DETECTOR.configured ? await AI_DETECTOR.detect(new Blob([vocals.bytes], { type: 'audio/wav' })).catch(() => undefined) : undefined;
       onResult({
         at: Date.now(),
+        ai,
         declaration,
         cert: declaration === 'licensed' ? cert : undefined,
         masterSha: master.sha,
@@ -438,6 +456,10 @@ export default function SampleForensicsPanel({
                 {a.configured ? '' : ` · ${s.notConfigured}`}
               </span>
             ))}
+            <span className={`rounded-full border px-2 py-0.5 ${AI_DETECTOR.configured ? 'border-emerald-500/25 text-emerald-300' : 'border-white/10 text-zinc-500'}`}>
+              {AI_DETECTOR.label}
+              {AI_DETECTOR.configured ? '' : ` · ${s.notConfigured}`}
+            </span>
           </p>
         </div>
       </div>
@@ -592,6 +614,12 @@ export default function SampleForensicsPanel({
                           <dd className="text-zinc-200">{matched && ref ? `${ref.bucket} — ${ref.title}` : s.none}</dd>
                         </div>
                       </dl>
+                      {matched && <p className="mt-1.5 text-[11px] font-medium text-zinc-200 tabular-nums">{s.harmonic(pct(st.match.chroma), st.match.semitones)}</p>}
+                      {st.features && (
+                        <p className="mt-1 text-[11px] text-zinc-500 tabular-nums">
+                          {s.features}: RMS {st.features.rmsDb.toFixed(1)} dBFS · Spectral Flux {st.features.flux.toFixed(3)} · ZCR {st.features.zcr.toFixed(3)}
+                        </p>
+                      )}
                       <button
                         type="button"
                         aria-label={`${st.kind}: waveform`}
@@ -641,6 +669,12 @@ export default function SampleForensicsPanel({
                 })}
               </ul>
             </div>
+
+            {record.ai && (
+              <p className={`text-xs tabular-nums ${record.ai.aiProbability >= 0.5 ? 'text-rose-300' : 'text-emerald-300'}`}>
+                {s.ai(Math.round(record.ai.aiProbability * 100), record.ai.c2paVerified)}
+              </p>
+            )}
 
             {record.cloud.length > 0 && (
               <div className="text-xs">

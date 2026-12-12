@@ -394,7 +394,7 @@ function LeakTracer({ track, wm }: { track: PitchSubmission; wm: WatermarkPrefs 
       <div className="min-w-0 flex-1">
         <div className="mb-3 flex items-center gap-3">
           <h2 className="text-sm font-bold text-white">Forensic Leak Tracer</h2>
-          <span className="truncate text-xs text-blue-400">
+          <span className="break-words text-xs text-blue-400">
             {status === 'scanning'
               ? 'Scanning…'
               : status === 'error'
@@ -809,8 +809,8 @@ function Deck({
         </kbd>
 
         <div className="w-52 min-w-0 shrink-0">
-          <p className="truncate text-sm font-bold text-white">{track.title}</p>
-          <p className="truncate text-xs text-blue-400">
+          <p className="break-words text-sm font-bold text-white">{track.title}</p>
+          <p className="break-words text-xs text-blue-400">
             {track.creatorName} · <span className="tabular-nums">{track.bpm} BPM</span> · {MODE_LABEL[mode]}
           </p>
         </div>

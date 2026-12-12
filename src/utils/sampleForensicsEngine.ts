@@ -7,7 +7,10 @@
 // Law 3  12-bin chroma, cosine similarity maximised over the 12 cyclic rotations → semitone shift.
 // Law 4  Stem null test (stem sum vs master, RMS gain-matched) and per-stem verdict weighting.
 
-export const ANALYSIS_SR = 22050; // decode everything to one rate so frame times are comparable
+// Decode everything to one rate so frame times are comparable. 22.05 kHz keeps the RFC's Δt ∈ [3, 25] frames at
+// 70–580 ms, wide enough to pair note onsets; at 44.1 kHz the same window is 35–290 ms and sparse vocal loops stop
+// pairing. Band 4 is therefore capped at Nyquist (11.025 kHz) instead of 12 kHz.
+export const ANALYSIS_SR = 22050;
 export const FRAME = 2048;
 export const HOP = 512;
 
@@ -327,6 +330,42 @@ export function clearanceScore(nullDb: number | null, stems: { verdict: Verdict;
   const advisories = stems.filter((s) => s.verdict === 'advisory').length;
   const nullPenalty = nullDb === null || nullDb > NULL_PASS_DB ? 15 : 0;
   return Math.max(0, Math.min(100, 100 - 30 * flags - 5 * advisories - nullPenalty));
+}
+
+export type FrameFeatures = { rmsDb: number; flux: number; zcr: number };
+
+/**
+ * Mean per-frame descriptors (Meyda-style): RMS in dBFS, spectral flux (L2 of the positive change of the
+ * L1-normalised magnitude spectrum between frames) and zero-crossing rate (crossings per sample).
+ */
+export function frameFeatures(x: Float32Array, spec: Spectrogram = stft(x)): FrameFeatures {
+  const count = spec.frames.length;
+  let rmsSum = 0;
+  let zcrSum = 0;
+  for (let m = 0; m < count; m++) {
+    const at = m * HOP;
+    let sq = 0;
+    let zc = 0;
+    for (let n = 0; n < FRAME; n++) {
+      const v = x[at + n] ?? 0;
+      sq += v * v;
+      if (n > 0 && (v >= 0) !== ((x[at + n - 1] ?? 0) >= 0)) zc++;
+    }
+    rmsSum += Math.sqrt(sq / FRAME);
+    zcrSum += zc / (FRAME - 1);
+  }
+  let fluxSum = 0;
+  let prev: Float32Array | null = null;
+  for (const mag of spec.frames) {
+    const total = mag.reduce((a, v) => a + v, 0) || 1;
+    if (prev) {
+      let d = 0;
+      for (let k = 0; k < mag.length; k++) d += Math.max(0, mag[k] / total - prev[k]) ** 2;
+      fluxSum += Math.sqrt(d);
+    }
+    prev = mag.map((v) => v / total);
+  }
+  return { rmsDb: 20 * Math.log10(rmsSum / count + 1e-12), flux: fluxSum / Math.max(1, count - 1), zcr: zcrSum / count };
 }
 
 /** Peak envelope for drawing: `cols` columns of max |x|. */
