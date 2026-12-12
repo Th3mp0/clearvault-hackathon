@@ -113,6 +113,24 @@ export interface StepGuideItem {
   commonPitfall: string;
 }
 
+/**
+ * Rescales three shares proportionally so they sum to exactly 100.0% (one decimal).
+ * The rounding residue goes to the lead creator; returns null when every share is 0.
+ */
+function balanceSplits(creator: number, coProducer: number, label: number) {
+  const total = creator + coProducer + label;
+  if (total <= 0) return null;
+  const co = Math.round((coProducer / total) * 1000) / 10;
+  let lb = Math.round((label / total) * 1000) / 10;
+  let cr = Math.round((100 - co - lb) * 10) / 10;
+  // Both minor shares rounded up while the creator held ~0%: take the excess back from the label share.
+  if (cr < 0) {
+    lb = Math.round((lb + cr) * 10) / 10;
+    cr = 0;
+  }
+  return { creator: cr, coProducer: co, label: lb };
+}
+
 const PLATFORM_FEE_RATE = 0.06; // 6.0% platform transaction fee on gross escrow volume
 const INDIVIDUAL_WITHHOLDING_RATE = 0.10; // 10.0% withholding tax for RO Individual copyright income
 const BLENDED_STREAM_RATE_EUR = 0.0034; // Blended DSP stream rate (Spotify / Apple Music / YouTube)
@@ -344,23 +362,23 @@ const STEP_GUIDE_ITEMS: StepGuideItem[] = [
       'Move the DSP stream slider (100k to 5M streams) to inspect recurring streaming upside.',
     ],
     commonPitfall:
-      'Leaving total split percentages at 97.5% or 102.5%—use "Auto-Balance to 100.0%" to snap back cleanly.',
+      'Leaving total split percentages at 97.5% or 102.5%—use "Auto-Balance 100%" to snap back cleanly.',
   },
   {
     stepNumber: 3,
     title: 'Seal Deal Escrow Execution, Signed PDF Act & Sync ZIP',
     subtitle: 'Lock funds in escrow, generate a formal legal agreement PDF, and export a complete delivery bundle.',
     whatItDoes:
-      'After checking the EU AI Act & anti-voice-cloning consent box, clicking "Seal Deal & Execute Escrow" generates a transaction ID, marks the deal as CLEARED, logs it in the session ledger, and unlocks the human-grade PDF contract and ZIP package.',
+      'After checking the EU AI Act & anti-voice-cloning consent box, clicking "Seal Deal & Lock Escrow" generates a transaction ID, marks the deal as CLEARED, logs it in the session ledger, and unlocks the human-grade PDF contract and ZIP package.',
     whyItMattersForBusiness:
       'Turns an informal negotiation into an auditable B2B clearance artifact containing provenance hashes, financial splits, anti-AI clauses, and a structured delivery manifest.',
     howToTest: [
       'Check the mandatory EU AI Act & anti-cloning consent checkbox.',
-      'Click "Seal Deal & Execute Escrow", then click "Download Legal Contract (PDF)" and "Download Sync Bundle (.ZIP)".',
+      'Click "Seal Deal & Lock Escrow", then click "Download Legal Contract (PDF)" and "Download Sync Bundle (.ZIP)".',
       'Inspect the downloaded PDF to confirm the SEALED / CLEARED badge, split table, and signature blocks.',
     ],
     commonPitfall:
-      'Forgetting to check the legal consent checkbox before clicking "Seal Deal & Execute Escrow".',
+      'Forgetting to check the legal consent checkbox before clicking "Seal Deal & Lock Escrow".',
   },
 ];
 
@@ -2060,28 +2078,17 @@ export default function DealEscrowAndLegal({
   }, []);
 
   const handleAutoBalance = useCallback(() => {
-    const usedByCreators = Number((creatorSplit + coProducerSplit).toFixed(1));
-    if (usedByCreators <= 100) {
-      setLabelSplit(Number((100 - usedByCreators).toFixed(1)));
-      setSelectedPreset('CUSTOM');
-      return;
-    }
-
-    const totalCurrent = creatorSplit + coProducerSplit + labelSplit;
-    if (totalCurrent <= 0) {
+    const balanced = balanceSplits(creatorSplit, coProducerSplit, labelSplit);
+    if (!balanced) {
       setCreatorSplit(50);
       setCoProducerSplit(20);
       setLabelSplit(30);
       setSelectedPreset('STANDARD_SYNC');
       return;
     }
-
-    const scaledCreator = Number(((creatorSplit / totalCurrent) * 100).toFixed(1));
-    const scaledCoProd = Number(((coProducerSplit / totalCurrent) * 100).toFixed(1));
-    const scaledLabel = Number((100 - scaledCreator - scaledCoProd).toFixed(1));
-    setCreatorSplit(scaledCreator);
-    setCoProducerSplit(scaledCoProd);
-    setLabelSplit(Math.max(0, scaledLabel));
+    setCreatorSplit(balanced.creator);
+    setCoProducerSplit(balanced.coProducer);
+    setLabelSplit(balanced.label);
     setSelectedPreset('CUSTOM');
   }, [creatorSplit, coProducerSplit, labelSplit]);
 
@@ -2167,6 +2174,13 @@ export default function DealEscrowAndLegal({
   const totalDistributedNetEur = Number(
     (creatorPayoutEur + coProducerPayoutEur + labelPayoutEur).toFixed(2)
   );
+  // Only an RO individual (PF) creator is withheld at source; PFA / SRL and the B2B parties invoice gross.
+  const creatorWithholdingRate = taxRegime === 'RO_INDIVIDUAL' ? INDIVIDUAL_WITHHOLDING_RATE : 0;
+  const payoutRows = [
+    { label: 'Lead Creator', who: track.creatorName, pct: creatorSplit, gross: creatorGrossShareEur, rate: creatorWithholdingRate, tax: withholdingTaxEur, net: creatorPayoutEur, entity: entityType === 'INDIVIDUAL' ? 'PF' : entityType },
+    { label: 'Co-Producer', who: 'Co-producer', pct: coProducerSplit, gross: coProducerPayoutEur, rate: 0, tax: 0, net: coProducerPayoutEur, entity: 'B2B' },
+    { label: 'Label / Sync', who: 'Label / sync partner', pct: labelSplit, gross: labelPayoutEur, rate: 0, tax: 0, net: labelPayoutEur, entity: 'B2B' },
+  ];
 
   // Streaming royalty simulator calculations (post-release DSP backend)
   const grossStreamingEur = Number((projectedStreams * BLENDED_STREAM_RATE_EUR).toFixed(2));
@@ -2192,7 +2206,7 @@ export default function DealEscrowAndLegal({
     legalConsentChecked &&
     !isExecutingEscrow;
 
-  // Step 3: Seal Deal & Execute Escrow
+  // Step 3: Seal Deal & Lock Escrow
   const handleExecuteEscrow = () => {
     if (!canExecuteEscrow) return;
     const targetTrackId = track.id;
@@ -2790,7 +2804,7 @@ export default function DealEscrowAndLegal({
                 3-Step Deal Sealing Flow: Provenance Check → 100% Split & Tax → Seal & Export PDF
               </p>
               <p className="leading-relaxed">
-                Step 1: Confirm C2PA is green (no quarantine). Step 2: Adjust splits to <strong>100.0%</strong> and pick entity/tax regime. Step 3: Check the EU AI Act anti-cloning box, click <strong>Seal Deal & Execute Escrow</strong>, then download your <strong>PDF Contract</strong> or <strong>Sync ZIP</strong>.
+                Step 1: Confirm C2PA is green (no quarantine). Step 2: Adjust splits to <strong>100.0%</strong> and pick entity/tax regime. Step 3: Check the EU AI Act anti-cloning box, click <strong>Seal Deal & Lock Escrow</strong>, then download your <strong>PDF Contract</strong> or <strong>Sync ZIP</strong>.
               </p>
             </div>
           </div>
@@ -3040,60 +3054,52 @@ export default function DealEscrowAndLegal({
       {/* MAIN WORKSPACE VIEW */}
       {activeView === 'WORKSPACE' && (
         <>
-          {/* 3-Step Progress Bar */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-            <div className="flex items-center gap-2.5 bg-[#18181B] border border-white/[0.08] rounded-xl px-4 py-3 text-zinc-200">
-              {isBlockedByCompliance ? (
-                <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
-              ) : (
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-              )}
-              <div>
-                <span className="font-semibold block">1. Provenance & C2PA Check</span>
-                <span className="text-[11px] text-zinc-500">
-                  {isBlockedByCompliance ? 'Action required: quarantined' : 'Human origin verified'}
-                </span>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2.5 bg-[#18181B] border border-white/[0.08] rounded-xl px-4 py-3 text-zinc-200">
-              {isSplitValid && taxValidation.valid ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-              ) : (
-                <span className="w-5 h-5 rounded-full bg-[#2563EB] text-white text-[11px] font-bold flex items-center justify-center tabular-nums shrink-0">
-                  2
-                </span>
-              )}
-              <div>
-                <span className="font-semibold block">2. 100.0% Split & Tax Route</span>
-                <span className="text-[11px] text-zinc-500 tabular-nums">
-                  Total {totalSplitPercent.toFixed(1)}% • {TAX_REGIME_OPTIONS[taxRegime].badge}
-                </span>
-              </div>
-            </div>
-
-            <div
-              className={`flex items-center gap-2.5 rounded-xl px-4 py-3 border ${
-                isTrackCleared
-                  ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-200'
-                  : 'bg-[#18181B] border-[#2563EB]/30 text-zinc-100'
-              }`}
-            >
-              {isTrackCleared ? (
-                <BadgeCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-              ) : (
-                <span className="w-5 h-5 rounded-full bg-[#2563EB] text-white text-[11px] font-bold flex items-center justify-center tabular-nums shrink-0">
-                  3
-                </span>
-              )}
-              <div>
-                <span className="font-semibold block">3. Seal Deal & Legal PDF</span>
-                <span className="text-[11px] text-zinc-500">
-                  {isTrackCleared ? 'Contract & ZIP ready' : 'Escrow lock & export'}
-                </span>
-              </div>
-            </div>
-          </div>
+          {/* 3-Step Progress Bar: click a step to jump to its card */}
+          <ol aria-label="Deal steps" className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            {(() => {
+              const steps = [
+                { id: 'deal-step-1', title: '1. Origin & C2PA Check', done: !isBlockedByCompliance, detail: track.isAiQuarantined ? 'Blocked: AI quarantine' : !track.c2paVerified ? 'Blocked: C2PA provenance missing' : 'Human origin verified' },
+                { id: 'deal-step-2', title: '2. 100% Split & Tax Routing', done: isSplitValid && taxValidation.valid, detail: `Total ${totalSplitPercent.toFixed(1)}% • ${TAX_REGIME_OPTIONS[taxRegime].badge}` },
+                { id: 'deal-step-3', title: '3. Seal Escrow & Export PDF', done: isTrackCleared, detail: isTrackCleared ? 'Contract & ZIP ready' : legalConsentChecked ? 'Consent given • ready to seal' : 'Consent + seal pending' },
+              ];
+              const current = steps.findIndex((st) => !st.done);
+              return steps.map((st, i) => {
+                const blocked = i === 0 && !st.done;
+                return (
+                  <li key={st.id}>
+                    <button
+                      type="button"
+                      onClick={() => document.getElementById(st.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+                      aria-current={i === current ? 'step' : undefined}
+                      className={`w-full h-full text-left flex items-center gap-2.5 rounded-xl px-4 py-3 border transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
+                        st.done
+                          ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-100 hover:border-emerald-500/40'
+                          : blocked
+                          ? 'bg-rose-500/10 border-rose-500/20 text-rose-100 hover:border-rose-500/40'
+                          : i === current
+                          ? 'bg-[#18181B] border-[#2563EB]/60 text-zinc-100 hover:border-[#2563EB]'
+                          : 'bg-[#18181B] border-white/[0.08] text-zinc-300 hover:border-white/20'
+                      }`}
+                    >
+                      {st.done ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                      ) : blocked ? (
+                        <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
+                      ) : (
+                        <span className={`w-5 h-5 rounded-full text-[11px] font-bold flex items-center justify-center tabular-nums shrink-0 ${i === current ? 'bg-[#2563EB] text-white' : 'bg-white/10 text-zinc-400'}`}>
+                          {i + 1}
+                        </span>
+                      )}
+                      <span className="min-w-0">
+                        <span className="font-semibold block">{st.title}</span>
+                        <span className="text-[11px] text-zinc-400 tabular-nums">{st.detail}</span>
+                      </span>
+                    </button>
+                  </li>
+                );
+              });
+            })()}
+          </ol>
 
           {/* Semantic Compliance Block Alert (Quarantined / Missing C2PA) */}
           {isBlockedByCompliance && (
@@ -3157,7 +3163,7 @@ export default function DealEscrowAndLegal({
             {/* Left Column (2/3) */}
             <div className="lg:col-span-2 space-y-6">
               {/* Card 1: Selected Recording & Provenance Audit */}
-              <div className="bg-[#18181B] border border-white/[0.08] rounded-2xl overflow-hidden shadow-2xs">
+              <div id="deal-step-1" className="scroll-mt-4 bg-[#18181B] border border-white/[0.08] rounded-2xl overflow-hidden shadow-2xs">
                 <div className="p-5 border-b border-white/[0.08] bg-white/[0.03] flex flex-wrap justify-between items-start gap-3">
                   <div>
                     <span className="text-[11px] font-semibold text-zinc-500 uppercase tracking-wider">
@@ -3266,7 +3272,7 @@ export default function DealEscrowAndLegal({
               </div>
 
               {/* Card 2: 100.0% Split Calculator & Industry Presets */}
-              <div className="bg-[#18181B] border border-white/[0.08] rounded-2xl overflow-hidden shadow-2xs">
+              <div id="deal-step-2" className="scroll-mt-4 bg-[#18181B] border border-white/[0.08] rounded-2xl overflow-hidden shadow-2xs">
                 <div className="p-5 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5">
                     <div className="w-9 h-9 rounded-xl bg-[#2563EB]/10 border border-[#2563EB]/30 text-blue-400 flex items-center justify-center">
@@ -3296,13 +3302,15 @@ export default function DealEscrowAndLegal({
                       <span>Total: {totalSplitPercent.toFixed(1)}%</span>
                     </span>
 
-                    {!isSplitValid && !isTrackCleared && (
+                    {!isTrackCleared && (
                       <button
                         type="button"
                         onClick={handleAutoBalance}
-                        className="px-2.5 py-1 text-xs font-semibold text-blue-400 hover:text-blue-300 bg-[#2563EB]/10 hover:bg-[#2563EB]/20 border border-[#2563EB]/30 rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+                        disabled={isSplitValid}
+                        title="Rescale every share proportionally to exactly 100.0%; rounding goes to the lead creator"
+                        className="px-2.5 py-1 text-xs font-semibold text-blue-400 hover:text-blue-300 bg-[#2563EB]/10 hover:bg-[#2563EB]/20 border border-[#2563EB]/30 rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] disabled:opacity-50 disabled:cursor-default disabled:hover:bg-[#2563EB]/10"
                       >
-                        Auto-Balance to 100%
+                        {isSplitValid ? 'Balanced 100.0%' : `Auto-Balance 100% (${splitDelta > 0 ? '+' : ''}${splitDelta.toFixed(1)}%)`}
                       </button>
                     )}
                   </div>
@@ -3318,7 +3326,7 @@ export default function DealEscrowAndLegal({
                         </span>
                         <span>Click any preset to apply instantly</span>
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         {DEAL_PRESETS.map((preset) => {
                           const isSelected = selectedPreset === preset.id;
                           return (
@@ -3332,15 +3340,15 @@ export default function DealEscrowAndLegal({
                                   : 'bg-white/[0.03] hover:bg-white/10 border-white/[0.08] text-zinc-300'
                               }`}
                             >
-                              <div className="flex items-center justify-between gap-1">
-                                <span className="text-xs font-bold text-zinc-100">
+                              <div className="flex flex-wrap items-start justify-between gap-1.5">
+                                <span className="text-xs font-bold text-zinc-100 break-words">
                                   {preset.label}
                                 </span>
-                                <span className="text-[10px] font-mono font-semibold text-blue-400 bg-[#18181B] border border-[#2563EB]/30 px-1.5 py-0.5 rounded tabular-nums">
+                                <span className="shrink-0 text-[10px] font-mono font-semibold text-blue-400 bg-[#18181B] border border-[#2563EB]/30 px-1.5 py-0.5 rounded tabular-nums">
                                   {preset.tag}
                                 </span>
                               </div>
-                              <p className="text-[11px] text-zinc-500 mt-1 line-clamp-2">
+                              <p className="text-[11px] text-zinc-400 mt-1 leading-relaxed break-words">
                                 {preset.description}
                               </p>
                             </button>
@@ -3715,13 +3723,13 @@ export default function DealEscrowAndLegal({
                     >
                       Commercial Licensing Scope (Included in PDF Clause 3.3)
                     </label>
-                    <input
+                    <textarea
                       id="deal-scope-notes"
-                      type="text"
+                      rows={3}
                       disabled={isTrackCleared}
                       value={dealNotes}
                       onChange={(e) => setDealNotes(e.target.value)}
-                      className="w-full bg-[#121214] border border-white/15 rounded-xl px-3 py-2 text-xs text-zinc-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] disabled:bg-white/5 disabled:text-zinc-500"
+                      className="w-full resize-y bg-[#121214] border border-white/15 rounded-xl px-3 py-2 text-xs leading-relaxed text-zinc-200 whitespace-pre-wrap break-words focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] disabled:bg-white/5 disabled:text-zinc-400"
                     />
                   </div>
                 </div>
@@ -3730,7 +3738,7 @@ export default function DealEscrowAndLegal({
 
             {/* Right Column (1/3): Escrow Summary, Seal Deal Action & PDF / ZIP Exports */}
             <div className="space-y-4">
-              <div className="bg-[#18181B] border border-white/[0.08] rounded-2xl p-5 space-y-4 shadow-2xs sticky top-4">
+              <div id="deal-step-3" className="scroll-mt-4 bg-[#18181B] border border-white/[0.08] rounded-2xl p-5 space-y-4 shadow-2xs sticky top-4">
                 <div className="flex items-center justify-between">
                   <h4 className="text-sm font-bold text-zinc-100">Escrow & Split Summary</h4>
                   <span className="text-xs font-semibold text-blue-400 bg-[#2563EB]/10 border border-[#2563EB]/30 px-2.5 py-0.5 rounded-full">
@@ -3749,45 +3757,47 @@ export default function DealEscrowAndLegal({
                 </div>
 
                 {/* Fee & Net Distributable Breakdown */}
-                <div className="space-y-2 pt-3 border-t border-white/[0.08] text-sm tabular-nums">
-                  <div className="flex justify-between text-zinc-400">
-                    <span>Platform fee (6.0%)</span>
+                <ol className="space-y-2 pt-3 border-t border-white/[0.08] text-sm tabular-nums">
+                  <li className="flex justify-between text-zinc-300">
+                    <span><span className="text-zinc-500">1.</span> Gross value</span>
+                    <span className="font-mono text-zinc-100">{formatEur(track.priceEur)}</span>
+                  </li>
+                  <li className="flex justify-between text-zinc-400">
+                    <span><span className="text-zinc-500">2.</span> Platform fee ({(PLATFORM_FEE_RATE * 100).toFixed(1)}%)</span>
                     <span className="font-mono text-zinc-100">−{formatEur(platformFeeEur)}</span>
-                  </div>
-                  <div className="flex justify-between font-semibold text-zinc-100">
-                    <span>Net escrow pool (94.0%)</span>
+                  </li>
+                  <li className="flex justify-between font-semibold text-zinc-100">
+                    <span><span className="text-zinc-500 font-normal">3.</span> Net distributable pool ({((1 - PLATFORM_FEE_RATE) * 100).toFixed(1)}%)</span>
                     <span className="font-mono">{formatEur(netEscrowEur)}</span>
-                  </div>
-                </div>
+                  </li>
+                </ol>
 
-                {/* Beneficiary Breakdown */}
-                <div className="bg-[#222226] border border-white/[0.08] rounded-xl p-3.5 space-y-2 text-xs tabular-nums">
-                  <div className="text-zinc-500 font-semibold uppercase tracking-wider text-[10px]">
-                    Beneficiary Payouts ({totalSplitPercent.toFixed(1)}%)
+                {/* Beneficiary Breakdown: split share → withholding at source → net payout */}
+                <div className="bg-[#222226] border border-white/[0.08] rounded-xl p-3.5 space-y-2.5 text-xs tabular-nums">
+                  <div className="flex justify-between text-zinc-500 font-semibold uppercase tracking-wider text-[10px]">
+                    <span>4. Split distribution ({totalSplitPercent.toFixed(1)}%)</span>
+                    <span>5. Withholding → Net</span>
                   </div>
-                  <div className="flex justify-between text-zinc-300">
-                    <span>Lead Creator ({creatorSplit.toFixed(1)}%)</span>
-                    <span className="font-mono font-bold text-zinc-100">
-                      {formatEur(creatorPayoutEur)}
-                    </span>
-                  </div>
-                  {withholdingTaxEur > 0 && (
-                    <div className="flex justify-between text-amber-300 pl-2 border-l-2 border-amber-500/40">
-                      <span>PF Withholding Tax (10.0%)</span>
-                      <span className="font-mono">−{formatEur(withholdingTaxEur)}</span>
+                  {payoutRows.map((row) => (
+                    <div key={row.label} className="space-y-0.5">
+                      <div className="flex justify-between gap-2 text-zinc-300">
+                        <span className="min-w-0 break-words">
+                          {row.label} <span className="text-zinc-500">({row.pct.toFixed(1)}% • {row.entity})</span>
+                        </span>
+                        <span className="font-mono text-zinc-400 shrink-0">{formatEur(row.gross)}</span>
+                      </div>
+                      <div className={`flex justify-between gap-2 pl-2 border-l-2 ${row.tax > 0 ? 'border-amber-500/40 text-amber-300' : 'border-white/10 text-zinc-500'}`}>
+                        <span>
+                          {row.rate > 0 ? `Withheld at source ${(row.rate * 100).toFixed(1)}% (RO PF)` : 'No withholding (0% • PFA / SRL B2B)'}
+                          {row.tax > 0 && <span className="font-mono"> −{formatEur(row.tax)}</span>}
+                        </span>
+                        <span className="font-mono font-bold text-zinc-100 shrink-0">{formatEur(row.net)}</span>
+                      </div>
                     </div>
-                  )}
-                  <div className="flex justify-between text-zinc-300">
-                    <span>Co-Producer ({coProducerSplit.toFixed(1)}%)</span>
-                    <span className="font-mono font-bold text-zinc-100">
-                      {formatEur(coProducerPayoutEur)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between text-zinc-300">
-                    <span>Label / Sync ({labelSplit.toFixed(1)}%)</span>
-                    <span className="font-mono font-bold text-zinc-100">
-                      {formatEur(labelPayoutEur)}
-                    </span>
+                  ))}
+                  <div className="flex justify-between pt-2 border-t border-white/[0.08] text-zinc-300">
+                    <span>Net paid out{withholdingTaxEur > 0 ? ` • tax withheld ${formatEur(withholdingTaxEur)}` : ''}</span>
+                    <span className="font-mono font-bold text-zinc-100">{formatEur(totalDistributedNetEur)}</span>
                   </div>
                 </div>
 
@@ -3807,11 +3817,28 @@ export default function DealEscrowAndLegal({
                     className="mt-0.5 rounded border-white/15 bg-[#121214] accent-[#2563EB] [color-scheme:dark] focus:ring-[#2563EB]"
                   />
                   <span>
-                    I confirm the <strong>EU AI Act</strong> &amp; anti-voice-cloning warranty and authorize locking funds in escrow for this deal.
+                    I confirm the <strong>EU AI Act</strong> anti-voice-cloning warranty (no AI-cloned voice or likeness), accept the commercial licensing scope and escrow terms above, and authorize locking the funds in escrow.
                   </span>
                 </label>
 
-                {/* Primary CTA: Seal Deal & Execute Escrow */}
+                {!isTrackCleared && (
+                  <ul aria-label="Seal requirements" className="space-y-1 text-[11px]">
+                    {[
+                      { ok: !track.isAiQuarantined, label: 'Not in AI quarantine' },
+                      { ok: track.c2paVerified, label: 'C2PA provenance verified' },
+                      { ok: isSplitValid, label: `Splits total 100.0% (now ${totalSplitPercent.toFixed(1)}%)` },
+                      { ok: taxValidation.valid, label: 'Tax / KYC ID valid' },
+                      { ok: legalConsentChecked, label: 'Legal consent checked' },
+                    ].map((req) => (
+                      <li key={req.label} className={`flex items-center gap-1.5 tabular-nums ${req.ok ? 'text-emerald-400' : 'text-zinc-500'}`}>
+                        {req.ok ? <CheckCircle2 className="w-3.5 h-3.5 shrink-0" /> : <AlertCircle className="w-3.5 h-3.5 shrink-0" />}
+                        <span>{req.label}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                {/* Primary CTA: Seal Deal & Lock Escrow */}
                 {!isTrackCleared ? (
                   <button
                     type="button"
@@ -3832,15 +3859,17 @@ export default function DealEscrowAndLegal({
                       <>
                         <Stamp className="w-4 h-4" />
                         <span>
-                          {isBlockedByCompliance
+                          {track.isAiQuarantined
                             ? 'Blocked by AI Quarantine'
+                            : isBlockedByCompliance
+                            ? 'Blocked: C2PA Provenance Missing'
                             : !isSplitValid
                             ? `Balance Split (${totalSplitPercent.toFixed(1)}% / 100%)`
                             : !taxValidation.valid
                             ? 'Verify Tax / KYC ID'
                             : !legalConsentChecked
                             ? 'Check Legal Consent First'
-                            : 'Seal Deal & Execute Escrow'}
+                            : 'Seal Deal & Lock Escrow'}
                         </span>
                       </>
                     )}

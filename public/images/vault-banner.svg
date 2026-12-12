@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 160" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="bg" x1="0" x2="1" y1="0" y2="1">
+      <stop offset="0" stop-color="#0B0B0F"/>
+      <stop offset="0.55" stop-color="#111827"/>
+      <stop offset="1" stop-color="#172554"/>
+    </linearGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M24 0H0V24" fill="none" stroke="#ffffff" stroke-opacity="0.05"/>
+    </pattern>
+    <linearGradient id="wave" x1="0" x2="1">
+      <stop offset="0" stop-color="#2563EB" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#4F86F7" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#93C5FD" stop-opacity="0.15"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="160" fill="url(#bg)"/>
+  <rect width="1200" height="160" fill="url(#grid)"/>
+  <g fill="none" stroke="url(#wave)" stroke-width="1.5">
+    <path d="M0 80 C100 30 200 130 300 80 S500 30 600 80 S800 130 900 80 S1100 30 1200 80"/>
+    <path d="M0 92 C120 52 220 142 330 92 S520 42 640 92 S840 142 950 92 S1120 52 1200 92" stroke-opacity="0.6"/>
+    <path d="M0 68 C90 18 190 118 280 68 S470 18 570 68 S770 118 870 68 S1080 18 1200 68" stroke-opacity="0.4"/>
+  </g>
+  <g transform="translate(1080 80)" fill="none" stroke="#93C5FD" stroke-opacity="0.35">
+    <circle r="54"/>
+    <circle r="44" stroke-dasharray="3 5"/>
+    <path d="M-16 -6v-8a16 16 0 0 1 32 0v8M-22 -6h44v32h-44z" stroke-width="2"/>
+    <path d="M-8 10l6 6l12-12" stroke-width="2.5" stroke="#34D399" stroke-opacity="0.7"/>
+  </g>
+</svg>

@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type DragEvent } from 'react';
 import type { AudioEngineProps, PitchSubmission, StemTrack } from '../types';
 
 const BARS = 32;
-const PULSE_EVERY_S = 4;
 const LEAD_S = 0.05;
 // Semitone ratios for a I – bVII – V – bVI loop, one chord per bar.
 const PROGRESSION = [1, 0.8909, 0.7492, 0.7937];
@@ -13,9 +12,13 @@ const VOICE: Record<StemTrack['name'], { wave: OscillatorType; cutoff: number; l
   Synth: { wave: 'sawtooth', cutoff: 1300, level: 0.05 },
 };
 
+/** Artist watermark preferences: pulse interval (s), pulse peak gain and the recipient the copy is issued to. */
+export type WatermarkPrefs = { intervalS: number; level: number; recipient: string };
+const DEFAULT_WATERMARK: WatermarkPrefs = { intervalS: 4, level: 0.12, recipient: '' };
+
 type Synth = {
   nodes: AudioNode[];
-  oscs: OscillatorNode[];
+  oscs: AudioScheduledSourceNode[];
   mix: Map<string, GainNode>;
   t0: number;
 };
@@ -34,6 +37,61 @@ const isAudible = (stems: StemTrack[]) => {
   // DAW rule: mute always wins; any solo silences every non-soloed stem.
   return (s: StemTrack) => !s.muted && (!solo || s.solo);
 };
+
+// Mixes that ship with real per-stem files (public/audio/stems): the deck plays those instead of filtering the mix.
+const STEM_DIR = `${import.meta.env.BASE_URL}audio/stems/`;
+const NIGHT_DRIVE_STEMS: Record<StemTrack['name'], string> = {
+  Drums: `${STEM_DIR}night-drive_drums.wav`,
+  Bass: `${STEM_DIR}night-drive_bass.wav`,
+  Vocals: `${STEM_DIR}night-drive_lead.wav`,
+  Synth: `${STEM_DIR}night-drive_pad.wav`,
+};
+const STEM_FILES: Record<string, Record<StemTrack['name'], string>> = {
+  'night-drive_master.wav': NIGHT_DRIVE_STEMS,
+  'night-drive_demo.wav': NIGHT_DRIVE_STEMS,
+};
+const stemFilesFor = (url?: string) => (url && !url.startsWith('blob:') ? STEM_FILES[url.split('/').pop() ?? ''] : undefined);
+
+// A single mixed file is split into 4 parallel bands; each inner array is one serial filter chain.
+type Band = { type: BiquadFilterType; f: number }[];
+const BANDS: Record<StemTrack['name'], Band[]> = {
+  Drums: [[{ type: 'lowpass', f: 140 }], [{ type: 'highpass', f: 5000 }]], // kick punch + transients
+  Bass: [[{ type: 'highpass', f: 50 }, { type: 'lowpass', f: 180 }]],
+  Vocals: [[{ type: 'highpass', f: 300 }, { type: 'lowpass', f: 3200 }]],
+  Synth: [[{ type: 'highpass', f: 2500 }]],
+};
+
+type BandGraph = { nodes: AudioNode[]; dry: GainNode; gains: Map<string, GainNode> };
+
+function buildBands(ctx: AudioContext, audio: HTMLAudioElement, stems: StemTrack[]): BandGraph {
+  const src = ctx.createMediaElementSource(audio);
+  const master = ctx.createGain();
+  const dry = ctx.createGain();
+  master.connect(ctx.destination);
+  dry.gain.value = 0;
+  src.connect(dry).connect(master);
+  const graph: BandGraph = { nodes: [src, master, dry], dry, gains: new Map() };
+  for (const stem of stems) {
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    gain.connect(master);
+    for (const chain of BANDS[stem.name]) {
+      let prev: AudioNode = src;
+      for (const { type, f } of chain) {
+        const filter = ctx.createBiquadFilter();
+        filter.type = type;
+        filter.frequency.value = f;
+        prev.connect(filter);
+        prev = filter;
+        graph.nodes.push(filter);
+      }
+      prev.connect(gain);
+    }
+    graph.nodes.push(gain);
+    graph.gains.set(stem.id, gain);
+  }
+  return graph;
+}
 
 function startSynth(ctx: BaseAudioContext, stems: StemTrack[], bpm: number, offset: number, duration: number): Synth {
   const beat = 60 / bpm;
@@ -89,6 +147,29 @@ function startSynth(ctx: BaseAudioContext, stems: StemTrack[], bpm: number, offs
   return synth;
 }
 
+// Real stem files: one AudioBufferSourceNode → GainNode per stem, all started on the same clock.
+function startStemBuffers(ctx: AudioContext, buffers: Map<StemTrack['name'], AudioBuffer>, stems: StemTrack[], offset: number): Synth {
+  const t0 = ctx.currentTime + LEAD_S;
+  const master = ctx.createGain();
+  master.connect(ctx.destination);
+  const synth: Synth = { nodes: [master], oscs: [], mix: new Map(), t0 };
+  const on = isAudible(stems);
+  for (const stem of stems) {
+    const buffer = buffers.get(stem.name);
+    if (!buffer) continue;
+    const src = ctx.createBufferSource();
+    const gain = ctx.createGain();
+    src.buffer = buffer;
+    gain.gain.value = on(stem) ? 1 : 0;
+    src.connect(gain).connect(master);
+    src.start(t0, Math.min(offset, buffer.duration));
+    synth.oscs.push(src);
+    synth.nodes.push(src, gain);
+    synth.mix.set(stem.id, gain);
+  }
+  return synth;
+}
+
 function stopSynth(synth: Synth | null) {
   if (!synth) return;
   for (const o of synth.oscs) {
@@ -101,14 +182,16 @@ function stopSynth(synth: Synth | null) {
   for (const n of synth.nodes) n.disconnect();
 }
 
-function firePulse(ctx: BaseAudioContext, t = ctx.currentTime) {
+function firePulse(ctx: BaseAudioContext, t = ctx.currentTime, level = DEFAULT_WATERMARK.level) {
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
   osc.frequency.setValueAtTime(1320, t);
   osc.frequency.setValueAtTime(1760, t + 0.07);
+  // Held flat across both tones so the tracer can find the 1320 → 1760 Hz pair; short fades avoid clicks.
   gain.gain.setValueAtTime(0.0001, t);
-  gain.gain.exponentialRampToValueAtTime(0.12, t + 0.01);
-  gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.14);
+  gain.gain.exponentialRampToValueAtTime(level, t + 0.01);
+  gain.gain.setValueAtTime(level, t + 0.125);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.145);
   osc.connect(gain).connect(ctx.destination);
   osc.onended = () => {
     osc.disconnect();
@@ -125,9 +208,11 @@ const trackBpm = (t: PitchSubmission) => Math.max(t.bpm || 120, 40);
 const SR = 44100;
 const WIN = 2048;
 const COLS = 240;
-const PULSE_TONES = [1320, 1760];
-// Share of window energy sitting on the pulse tones; music alone stays far below this.
-const TONE_RATIO = 0.05;
+const HOP = WIN / 2;
+// Share of window energy on one pulse tone. A pulse is 1320 Hz then 1760 Hz within ~140 ms, so a single
+// matching note in the music (E6 ≈ 1318 Hz) is not enough on its own.
+const TONE_RATIO = 0.02;
+const FOLLOW_HOPS = 5;
 const SIM_SECONDS = 16;
 // Demo distribution ledger: which audition copy carried which watermark.
 const RECIPIENTS = ['Northbeam Records · A&R', 'Halcyon Sync Agency', 'Vantage Music Group · A&R', 'Copperline Publishing'];
@@ -149,37 +234,81 @@ const goertzelPower = (x: Float32Array, start: number, f: number) => {
 function scanBuffer(buf: AudioBuffer, source: string): Scan {
   const x = buf.getChannelData(0);
   const peaks = new Float32Array(COLS);
-  const hits: number[] = [];
   const perCol = x.length / COLS;
-  for (let start = 0; start + WIN <= x.length; start += WIN) {
+  const lo: number[] = [];
+  const hi: number[] = [];
+  for (let start = 0; start + WIN <= x.length; start += HOP) {
     let ms = 0;
     let peak = 0;
     for (let i = start; i < start + WIN; i++) {
       ms += x[i] * x[i];
       peak = Math.max(peak, Math.abs(x[i]));
     }
-    ms /= WIN;
+    ms = Math.max(ms / WIN, 1e-9);
     const col = Math.min(COLS - 1, Math.floor(start / perCol));
     peaks[col] = Math.max(peaks[col], peak);
     // Tone power of a bin = 2|X|²/N²; compare to the window's mean square.
-    const tone = PULSE_TONES.reduce((sum, f) => sum + (2 * goertzelPower(x, start, f)) / (WIN * WIN), 0);
-    const t = start / SR;
-    if (ms > 1e-6 && tone / ms > TONE_RATIO && (hits.length === 0 || t - hits[hits.length - 1] > 0.5)) hits.push(t);
+    lo.push((2 * goertzelPower(x, start, 1320)) / (WIN * WIN) / ms);
+    hi.push((2 * goertzelPower(x, start, 1760)) / (WIN * WIN) / ms);
+  }
+  const hits: number[] = [];
+  for (let i = 0; i < lo.length; i++) {
+    if (lo[i] < TONE_RATIO || !hi.slice(i + 1, i + 1 + FOLLOW_HOPS).some((r) => r >= TONE_RATIO)) continue;
+    const t = (i * HOP) / SR;
+    if (hits.length === 0 || t - hits[hits.length - 1] > 0.5) hits.push(t);
   }
   return { source, duration: buf.duration, peaks, hits };
 }
 
-async function renderSimulatedLeak(track: PitchSubmission) {
-  const ctx = new OfflineAudioContext(1, SR * SIM_SECONDS, SR);
-  startSynth(ctx, track.stems, trackBpm(track), 0, SIM_SECONDS);
-  for (let t = LEAD_S; t < SIM_SECONDS; t += PULSE_EVERY_S) firePulse(ctx, t);
+// Decoding only needs a context's sample rate; an offline one holds no device.
+const decodeBytes = (bytes: ArrayBuffer) => new OfflineAudioContext(1, 1, SR).decodeAudioData(bytes);
+const decodeUrl = async (url: string, signal?: AbortSignal) => {
+  const res = await fetch(url, { signal });
+  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+  return decodeBytes(await res.arrayBuffer());
+};
+
+// The audition copy a recipient receives: the real mix (or the synth preview) with the artist's pulses baked in.
+async function renderWatermarked(track: PitchSubmission, wm: WatermarkPrefs, maxSeconds = Infinity) {
+  const source = track.audioUrl ? await decodeUrl(track.audioUrl) : null;
+  const duration = Math.min(maxSeconds, source ? source.duration : (BARS * 4 * 60) / trackBpm(track));
+  const ctx = new OfflineAudioContext(1, Math.ceil(SR * duration), SR);
+  if (source) {
+    const src = ctx.createBufferSource();
+    src.buffer = source;
+    src.connect(ctx.destination);
+    src.start();
+  } else {
+    startSynth(ctx, track.stems, trackBpm(track), 0, duration);
+  }
+  for (let t = LEAD_S; t < duration; t += wm.intervalS) firePulse(ctx, t, wm.level);
   return ctx.startRendering();
 }
 
-function ledgerEntry(hex: string) {
+function encodeWav(buf: AudioBuffer) {
+  const x = buf.getChannelData(0);
+  const out = new DataView(new ArrayBuffer(44 + x.length * 2));
+  const str = (o: number, s: string) => [...s].forEach((c, i) => out.setUint8(o + i, c.charCodeAt(0)));
+  str(0, 'RIFF');
+  out.setUint32(4, 36 + x.length * 2, true);
+  str(8, 'WAVEfmt ');
+  out.setUint32(16, 16, true);
+  out.setUint16(20, 1, true); // PCM
+  out.setUint16(22, 1, true); // mono
+  out.setUint32(24, buf.sampleRate, true);
+  out.setUint32(28, buf.sampleRate * 2, true);
+  out.setUint16(32, 2, true);
+  out.setUint16(34, 16, true);
+  str(36, 'data');
+  out.setUint32(40, x.length * 2, true);
+  x.forEach((s, i) => out.setInt16(44 + i * 2, Math.round(Math.max(-1, Math.min(1, s)) * 32767), true));
+  return new Blob([out], { type: 'audio/wav' });
+}
+
+function ledgerEntry(hex: string, recipient: string) {
   const n = Number.parseInt(hex.replace(/^0x/i, ''), 16) || 0;
   return {
-    recipient: RECIPIENTS[n % RECIPIENTS.length],
+    recipient: recipient || RECIPIENTS[n % RECIPIENTS.length],
     sessionId: `SES-${hex.replace(/^0x/i, '').toUpperCase()}-${String(n % 9973).padStart(4, '0')}`,
     ip: `10.${(n >> 16) & 255}.${(n >> 8) & 255}.${n & 255}`,
   };
@@ -218,7 +347,7 @@ function drawScan(canvas: HTMLCanvasElement, scan: Scan) {
   }
 }
 
-function LeakTracer({ track }: { track: PitchSubmission }) {
+function LeakTracer({ track, wm }: { track: PitchSubmission; wm: WatermarkPrefs }) {
   const [scan, setScan] = useState<Scan | null>(null);
   const [status, setStatus] = useState<'idle' | 'scanning' | 'error'>('idle');
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -227,6 +356,8 @@ function LeakTracer({ track }: { track: PitchSubmission }) {
   useEffect(() => {
     if (scan && canvasRef.current) drawScan(canvasRef.current, scan);
   }, [scan]);
+  // A scan finishing after unmount must not set state.
+  useEffect(() => () => void runRef.current++, []);
 
   const run = async (source: string, load: () => Promise<AudioBuffer>) => {
     const id = ++runRef.current;
@@ -243,8 +374,7 @@ function LeakTracer({ track }: { track: PitchSubmission }) {
 
   const scanFile = (file: File | undefined) => {
     if (!file) return;
-    // Decoding only needs a context's sample rate; an offline one holds no device.
-    void run(file.name, async () => new OfflineAudioContext(1, 1, SR).decodeAudioData(await file.arrayBuffer()));
+    void run(file.name, async () => decodeBytes(await file.arrayBuffer()));
   };
 
   const onDrop = (e: DragEvent) => {
@@ -253,7 +383,7 @@ function LeakTracer({ track }: { track: PitchSubmission }) {
   };
 
   const traced = scan && scan.hits.length > 0;
-  const entry = ledgerEntry(track.watermarkHexId);
+  const entry = ledgerEntry(track.watermarkHexId, wm.recipient);
 
   return (
     <section aria-label="Forensic leak tracer" className="flex gap-6 border-b border-white/[0.08] bg-zinc-900 px-6 py-5">
@@ -276,7 +406,7 @@ function LeakTracer({ track }: { track: PitchSubmission }) {
           <button
             type="button"
             disabled={status === 'scanning'}
-            onClick={() => void run('Simulated leak', () => renderSimulatedLeak(track))}
+            onClick={() => void run('Simulated leak', () => renderWatermarked(track, wm, SIM_SECONDS))}
             className="rounded-full bg-[#2563EB] px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8] disabled:opacity-60"
           >
             Simulate Leak Scan
@@ -319,7 +449,9 @@ function LeakTracer({ track }: { track: PitchSubmission }) {
               <dt className="text-rose-300/80">IP address</dt>
               <dd className="font-mono text-zinc-100 tabular-nums">{entry.ip}</dd>
               <dt className="text-rose-300/80">Pulses</dt>
-              <dd className="text-zinc-100 tabular-nums">{scan.hits.length} detected</dd>
+              <dd className="text-zinc-100 tabular-nums">
+                {scan.hits.length} detected · every {wm.intervalS}s
+              </dd>
             </dl>
           </>
         ) : scan ? (
@@ -373,43 +505,78 @@ export const transport = {
 
 // ---- Studio player ---------------------------------------------------------
 
-export default function AudioEngineAndTracer({ activeTrack, ...rest }: AudioEngineProps) {
+type EngineProps = AudioEngineProps & { watermark?: WatermarkPrefs };
+
+export default function AudioEngineAndTracer({ activeTrack, watermark = DEFAULT_WATERMARK, ...rest }: EngineProps) {
   if (!activeTrack) {
     return <div className="flex h-20 items-center px-6 text-sm text-zinc-400">No track loaded</div>;
   }
   // Remount per track: every audio resource is released by Deck's unmount cleanup.
-  return <Deck key={`${activeTrack.id}:${activeTrack.audioUrl ?? ''}`} track={activeTrack} {...rest} />;
+  return <Deck key={`${activeTrack.id}:${activeTrack.audioUrl ?? ''}`} track={activeTrack} wm={watermark} {...rest} />;
 }
+
+type Mode = 'synth' | 'stems' | 'file';
+const MODE_LABEL: Record<Mode, string> = { synth: 'Stem synth', stems: 'Stem files', file: 'Master file · band split' };
 
 function Deck({
   track,
+  wm,
   isUnlockedMaster,
   onToggleUnlock,
   onUpdateStems,
-}: Omit<AudioEngineProps, 'activeTrack'> & { track: PitchSubmission }) {
+}: Omit<AudioEngineProps, 'activeTrack'> & { track: PitchSubmission; wm: WatermarkPrefs }) {
   const bpm = trackBpm(track);
+  const [mode, setMode] = useState<Mode>(() => (stemFilesFor(track.audioUrl) ? 'stems' : track.audioUrl ? 'file' : 'synth'));
   const [tracerOpen, setTracerOpen] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [position, setPosition] = useState(0);
   const [duration, setDuration] = useState(track.audioUrl ? 0 : (BARS * 4 * 60) / bpm);
+  const [exporting, setExporting] = useState<'idle' | 'busy' | 'error'>('idle');
 
   const ctxRef = useRef<AudioContext | null>(null);
+  // Only set in 'file' mode: the element is the transport clock there; otherwise the AudioContext clock is.
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const synthRef = useRef<Synth | null>(null);
+  const bandsRef = useRef<BandGraph | null>(null);
+  const buffersRef = useRef<Map<StemTrack['name'], AudioBuffer> | null>(null);
+  const stemsLoadRef = useRef<Promise<void>>(Promise.resolve());
+  const exportUrlRef = useRef<string | null>(null);
   const clockRef = useRef({ startedAt: 0, offset: 0 });
   const lastPulseRef = useRef(-1);
+  const stemsRef = useRef(track.stems);
 
   const synthTime = (ctx: AudioContext) => clockRef.current.offset + Math.max(0, ctx.currentTime - clockRef.current.startedAt);
 
   const launchSynth = (ctx: AudioContext, from: number) => {
     stopSynth(synthRef.current);
-    synthRef.current = startSynth(ctx, track.stems, bpm, from, duration);
+    const buffers = buffersRef.current;
+    synthRef.current = buffers ? startStemBuffers(ctx, buffers, stemsRef.current, from) : startSynth(ctx, stemsRef.current, bpm, from, duration);
     clockRef.current = { startedAt: synthRef.current.t0, offset: from };
   };
 
+  // Live mute/solo on whichever graph is running, without a restart.
+  const applyMix = (ctx: AudioContext, stems: StemTrack[]) => {
+    const on = isAudible(stems);
+    const set = (g: GainNode | undefined, v: number) => g?.gain.setTargetAtTime(v, ctx.currentTime, 0.03);
+    const synth = synthRef.current;
+    if (synth) for (const s of stems) set(synth.mix.get(s.id), on(s) ? 1 : 0);
+    const bands = bandsRef.current;
+    if (bands) {
+      // Untouched mix plays dry (bit-transparent); any solo/mute crossfades to the band split.
+      const allOn = stems.every(on);
+      set(bands.dry, allOn ? 1 : 0);
+      for (const s of stems) set(bands.gains.get(s.id), !allOn && on(s) ? 1 : 0);
+    }
+  };
+
   useEffect(() => {
+    const abort = new AbortController();
+    const files = stemFilesFor(track.audioUrl);
     const audio = track.audioUrl ? new Audio(track.audioUrl) : null;
-    audioRef.current = audio;
+    const fallbackToFile = () => {
+      audioRef.current = audio;
+      setMode('file');
+    };
     if (audio) {
       audio.preload = 'metadata';
       audio.onloadedmetadata = () => setDuration(Number.isFinite(audio.duration) ? audio.duration : 0);
@@ -421,9 +588,30 @@ function Deck({
       };
       audio.onerror = () => setPlaying(false);
     }
+    if (files) {
+      stemsLoadRef.current = Promise.all(
+        KEY_STEMS.map(async (name) => [name, await decodeUrl(files[name], abort.signal)] as const),
+      ).then(
+        (entries) => {
+          if (abort.signal.aborted) return;
+          buffersRef.current = new Map(entries);
+          setDuration(Math.max(...entries.map(([, b]) => b.duration)));
+        },
+        // Stem files missing or undecodable: fall back to band-splitting the mix itself.
+        () => {
+          if (!abort.signal.aborted) fallbackToFile();
+        },
+      );
+    } else if (audio) {
+      audioRef.current = audio;
+    }
     return () => {
+      abort.abort();
       stopSynth(synthRef.current);
       synthRef.current = null;
+      buffersRef.current = null;
+      bandsRef.current?.nodes.forEach((n) => n.disconnect());
+      bandsRef.current = null;
       if (audio) {
         audio.onloadedmetadata = null;
         audio.onended = null;
@@ -433,13 +621,15 @@ function Deck({
         audio.load();
       }
       audioRef.current = null;
+      if (exportUrlRef.current) URL.revokeObjectURL(exportUrlRef.current);
+      exportUrlRef.current = null;
       const ctx = ctxRef.current;
       ctxRef.current = null;
       if (ctx && ctx.state !== 'closed') void ctx.close();
     };
   }, [track.audioUrl]);
 
-  // Playhead clock, end-of-song handling and the 4 s watermark pulse.
+  // Playhead clock, end-of-song handling and the watermark pulse on the artist's interval.
   useEffect(() => {
     if (!playing) return;
     let frame = 0;
@@ -457,8 +647,8 @@ function Deck({
         setPlaying(false);
         return;
       }
-      const slot = Math.floor(t / PULSE_EVERY_S);
-      if (!isUnlockedMaster && slot > lastPulseRef.current) firePulse(ctx);
+      const slot = Math.floor(t / wm.intervalS);
+      if (!isUnlockedMaster && slot > lastPulseRef.current) firePulse(ctx, ctx.currentTime, wm.level);
       lastPulseRef.current = slot;
       setPosition(t);
       frame = requestAnimationFrame(tick);
@@ -467,23 +657,27 @@ function Deck({
     return () => cancelAnimationFrame(frame);
     // synthTime only reads refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playing, duration, isUnlockedMaster]);
+  }, [playing, duration, isUnlockedMaster, wm.intervalS, wm.level]);
 
-  // Live stem mute/solo on the running synth, without a restart.
   useEffect(() => {
-    const synth = synthRef.current;
-    const ctx = ctxRef.current;
-    if (!synth || !ctx) return;
-    const on = isAudible(track.stems);
-    for (const s of track.stems) synth.mix.get(s.id)?.gain.setTargetAtTime(on(s) ? 1 : 0, ctx.currentTime, 0.03);
+    stemsRef.current = track.stems;
+    if (ctxRef.current) applyMix(ctxRef.current, track.stems);
+    // applyMix only reads refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [track.stems]);
 
   const play = async () => {
+    await stemsLoadRef.current;
     const ctx = (ctxRef.current ??= new AudioContext());
     await ctx.resume();
     if (ctx.state === 'closed') return;
     const audio = audioRef.current;
     if (audio) {
+      // An element can feed only one MediaElementSource, so the band graph is built once per deck.
+      if (!bandsRef.current) {
+        bandsRef.current = buildBands(ctx, audio, stemsRef.current);
+        applyMix(ctx, stemsRef.current);
+      }
       try {
         await audio.play();
       } catch {
@@ -509,13 +703,29 @@ function Deck({
   };
 
   const seek = (t: number) => {
-    lastPulseRef.current = Math.floor(t / PULSE_EVERY_S);
+    lastPulseRef.current = Math.floor(t / wm.intervalS);
     setPosition(t);
     const audio = audioRef.current;
     const ctx = ctxRef.current;
     if (audio) audio.currentTime = t;
     else if (playing && ctx) launchSynth(ctx, t);
     else clockRef.current.offset = t;
+  };
+
+  const exportWatermarked = async () => {
+    setExporting('busy');
+    try {
+      const blob = encodeWav(await renderWatermarked(track, wm));
+      if (exportUrlRef.current) URL.revokeObjectURL(exportUrlRef.current);
+      const url = (exportUrlRef.current = URL.createObjectURL(blob));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${track.title.replace(/[^\w-]+/g, '_')}_${track.watermarkHexId}${wm.recipient ? `_${wm.recipient.replace(/[^\w-]+/g, '_')}` : ''}.wav`;
+      a.click();
+      setExporting('idle');
+    } catch {
+      setExporting('error');
+    }
   };
 
   // Expose this deck to the transport bridge; re-registered each render so `run` sees fresh state.
@@ -567,12 +777,12 @@ function Deck({
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  const sinceLastPulse = position % PULSE_EVERY_S;
+  const sinceLastPulse = position % wm.intervalS;
   const pulseHot = playing && sinceLastPulse < 0.3;
 
   return (
     <div className="select-none" onContextMenu={isUnlockedMaster ? undefined : (e) => e.preventDefault()}>
-      {tracerOpen && <LeakTracer track={track} />}
+      {tracerOpen && <LeakTracer track={track} wm={wm} />}
       <div className="flex h-20 items-center gap-5 px-6">
         <button
           type="button"
@@ -592,7 +802,7 @@ function Deck({
         <div className="w-52 min-w-0 shrink-0">
           <p className="truncate text-sm font-bold text-white">{track.title}</p>
           <p className="truncate text-xs text-blue-400">
-            {track.creatorName} · <span className="tabular-nums">{track.bpm} BPM</span> · {track.audioUrl ? 'Master file' : 'Stem synth'}
+            {track.creatorName} · <span className="tabular-nums">{track.bpm} BPM</span> · {MODE_LABEL[mode]}
           </p>
         </div>
 
@@ -619,11 +829,22 @@ function Deck({
         ) : (
           <span
             role="status"
+            title={wm.recipient ? `Issued to ${wm.recipient}` : undefined}
             className={`shrink-0 rounded-full border px-3 py-1 font-mono text-[11px] tabular-nums transition-colors ${pulseHot ? 'border-amber-400/40 bg-amber-500/25 text-amber-200' : 'border-amber-500/20 bg-amber-500/10 text-amber-300'}`}
           >
-            WATERMARK PULSE · {track.watermarkHexId} · {(PULSE_EVERY_S - sinceLastPulse).toFixed(1)}s
+            WATERMARK PULSE · {track.watermarkHexId} · {(wm.intervalS - sinceLastPulse).toFixed(1)}s
           </span>
         )}
+
+        <button
+          type="button"
+          onClick={() => void exportWatermarked()}
+          disabled={exporting === 'busy'}
+          title={exporting === 'error' ? 'Export failed: the audio could not be decoded' : `Pulse every ${wm.intervalS}s`}
+          className={`shrink-0 rounded-full border px-4 py-1.5 text-xs font-medium transition-colors disabled:opacity-60 ${exporting === 'error' ? 'border-rose-500/40 text-rose-300' : 'border-white/15 text-zinc-200 hover:border-white/30 hover:text-white'}`}
+        >
+          {exporting === 'busy' ? 'Rendering…' : 'Export Watermarked WAV'}
+        </button>
 
         <button
           type="button"
@@ -687,7 +908,9 @@ function Deck({
             </div>
           );
         })}
-        {track.audioUrl && <span className="ml-auto text-[11px] text-zinc-400">Stem mix applies to the synth preview only</span>}
+        <span className="ml-auto text-[11px] text-zinc-400">
+          {mode === 'stems' ? 'S/M on the real stem files' : mode === 'file' ? 'S/M via 4-band split of the master' : 'S/M on the synth preview'}
+        </span>
       </div>
     </div>
   );

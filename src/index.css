@@ -1,1 +1,32 @@
 @import "tailwindcss";
+
+:root {
+  /* System faces only: no webfont download, so offline/LAN demos render identically. */
+  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+}
+
+/* Hashes, IDs, BPM, EUR and watermark codes line up in columns. */
+.font-mono,
+.tabular-nums {
+  font-variant-numeric: tabular-nums slashed-zero;
+}
+
+@keyframes cv-fade {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes cv-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgb(37 99 235 / 0.45); }
+  50% { box-shadow: 0 0 0 6px rgb(37 99 235 / 0); }
+}
+@keyframes cv-pop {
+  from { transform: scale(0.4); }
+  to { transform: scale(1); }
+}
+.cv-fade { animation: cv-fade 220ms ease-out both; }
+.cv-pulse { animation: cv-pulse 1.6s ease-in-out infinite; }
+.cv-pop { animation: cv-pop 180ms cubic-bezier(0.3, 1.6, 0.5, 1) both; }
+
+@media (prefers-reduced-motion: reduce) {
+  .cv-fade, .cv-pulse, .cv-pop { animation: none; }
+}

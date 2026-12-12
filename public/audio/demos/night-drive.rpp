@@ -1,0 +1,35 @@
+<REAPER_PROJECT 0.1 "7.22/win64" 1765000000
+  TEMPO 120 4 4
+  <TRACK
+    NAME drums
+    <ITEM
+      <SOURCE WAVE
+        FILE "night-drive_drums.wav"
+      >
+    >
+  >
+  <TRACK
+    NAME bass
+    <ITEM
+      <SOURCE WAVE
+        FILE "night-drive_bass.wav"
+      >
+    >
+  >
+  <TRACK
+    NAME lead
+    <ITEM
+      <SOURCE WAVE
+        FILE "night-drive_lead.wav"
+      >
+    >
+  >
+  <TRACK
+    NAME pad
+    <ITEM
+      <SOURCE WAVE
+        FILE "night-drive_pad.wav"
+      >
+    >
+  >
+>
