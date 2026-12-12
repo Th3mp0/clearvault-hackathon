@@ -560,7 +560,7 @@ function Deck({
         </button>
       </div>
 
-      <div className="flex items-center gap-2 border-t border-white/[0.08] bg-[#121214] px-6 py-2.5" aria-label="Stem inspector">
+      <div className="flex flex-wrap items-center gap-2 border-t border-white/[0.08] bg-[#121214] px-6 py-2.5" aria-label="Stem inspector">
         <span className="mr-2 text-[11px] font-semibold tracking-widest text-zinc-500 uppercase">Stems</span>
         {track.stems.map((s) => (
           <div

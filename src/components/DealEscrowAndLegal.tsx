@@ -2109,24 +2109,24 @@ export default function DealEscrowAndLegal({
         className="max-w-5xl mx-auto p-6 pb-36"
         style={{ fontFamily: "'Plus Jakarta Sans', 'Inter', system-ui, sans-serif" }}
       >
-        <div className="bg-white border border-zinc-200 rounded-2xl p-10 text-center flex flex-col items-center">
-          <div className="w-12 h-12 rounded-xl bg-orange-50 border border-orange-200 text-orange-600 flex items-center justify-center mb-4">
+        <div className="bg-[#18181B] border border-white/[0.08] rounded-2xl p-10 text-center flex flex-col items-center">
+          <div className="w-12 h-12 rounded-xl bg-[#2563EB]/10 border border-[#2563EB]/30 text-blue-400 flex items-center justify-center mb-4">
             <Music className="w-6 h-6" />
           </div>
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-orange-600 bg-orange-50 border border-orange-200 px-2.5 py-0.5 rounded-full">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-blue-400 bg-[#2563EB]/10 border border-[#2563EB]/30 px-2.5 py-0.5 rounded-full">
             Deal & Legal Vault
           </span>
-          <h3 className="text-xl font-semibold text-zinc-900 tracking-tight mt-2">
+          <h3 className="text-xl font-semibold text-zinc-100 tracking-tight mt-2">
             Select a Recording to Clear Rights & Seal Escrow
           </h3>
-          <p className="text-sm text-zinc-600 max-w-lg mt-1.5 mb-6 leading-relaxed">
+          <p className="text-sm text-zinc-400 max-w-lg mt-1.5 mb-6 leading-relaxed">
             Pick a pitch from the audition queue or launch one of the built-in B2B deal scenarios below to configure 100.0% splits, tax routing, and a formal PDF agreement.
           </p>
           <div className="flex flex-wrap items-center justify-center gap-3">
             <button
               type="button"
               onClick={() => handleSelectCandidate(trackPool[0])}
-              className="inline-flex items-center gap-2 px-4 py-2.5 bg-orange-600 hover:bg-orange-700 text-white text-sm font-medium rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-600 focus-visible:ring-offset-2"
+              className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-medium rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2 focus-visible:ring-offset-[#121214]"
             >
               <span>Open SRL Deal (€5,000)</span>
               <ArrowRight className="w-4 h-4" />
@@ -2135,7 +2135,7 @@ export default function DealEscrowAndLegal({
               <button
                 type="button"
                 onClick={() => handleSelectCandidate(trackPool[1])}
-                className="inline-flex items-center gap-2 px-4 py-2.5 bg-white hover:bg-zinc-50 text-zinc-900 border border-zinc-200 text-sm font-medium rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-600"
+                className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#18181B] hover:bg-white/5 text-zinc-100 border border-white/[0.08] text-sm font-medium rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
               >
                 <span>Open PFA Deal (€1,800)</span>
               </button>
@@ -2648,33 +2648,33 @@ export default function DealEscrowAndLegal({
 
   return (
     <div
-      className="max-w-6xl mx-auto p-6 pb-36 space-y-6 bg-[#FAFAFA] text-zinc-900 rounded-2xl"
+      className="max-w-6xl mx-auto p-6 pb-36 space-y-6 bg-transparent text-zinc-100 rounded-2xl"
       style={{ fontFamily: "'Plus Jakarta Sans', 'Inter', system-ui, sans-serif" }}
     >
       {/* SoundCloud-inspired Header & Workspace Sub-Navigation */}
-      <div className="bg-white border border-zinc-200 rounded-2xl p-5 shadow-2xs">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 pb-4 border-b border-zinc-100">
+      <div className="bg-[#18181B] border border-white/[0.08] rounded-2xl p-5 shadow-2xs">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 pb-4 border-b border-white/[0.06]">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-orange-700 bg-orange-50 border border-orange-200 px-2.5 py-0.5 rounded-full">
-                <Stamp className="w-3.5 h-3.5 text-orange-600" />
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-400 bg-[#2563EB]/10 border border-[#2563EB]/30 px-2.5 py-0.5 rounded-full">
+                <Stamp className="w-3.5 h-3.5 text-blue-400" />
                 <span>Deal & Legal Vault</span>
               </span>
-              <span className="text-xs text-zinc-500 font-mono tabular-nums bg-zinc-100 px-2 py-0.5 rounded">
+              <span className="text-xs text-zinc-500 font-mono tabular-nums bg-white/5 px-2 py-0.5 rounded">
                 ID: {track.id}
               </span>
               {isTrackCleared && (
-                <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full">
-                  <BadgeCheck className="w-3.5 h-3.5 text-emerald-600" />
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-0.5 rounded-full">
+                  <BadgeCheck className="w-3.5 h-3.5 text-emerald-400" />
                   <span>SEALED & CLEARED</span>
                 </span>
               )}
             </div>
 
-            <h2 className="text-2xl font-bold text-zinc-900 tracking-tight mt-2">
+            <h2 className="text-2xl font-bold text-zinc-100 tracking-tight mt-2">
               1-Click Deal Seal, Escrow & Rights Clearance
             </h2>
-            <p className="text-sm text-zinc-600 mt-0.5">
+            <p className="text-sm text-zinc-400 mt-0.5">
               Verify C2PA origin, balance 100.0% splits, route taxes & KYC, seal escrow funds, and export a formal legal PDF contract.
             </p>
           </div>
@@ -2692,7 +2692,7 @@ export default function DealEscrowAndLegal({
                   const found = trackPool.find((t) => t.id === e.target.value);
                   if (found) handleSelectCandidate(found);
                 }}
-                className="appearance-none bg-white border border-zinc-200 hover:border-orange-400 text-zinc-900 text-sm font-medium rounded-lg pl-3 pr-9 py-2 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-600"
+                className="appearance-none [color-scheme:dark] bg-[#18181B] border border-white/10 hover:border-[#2563EB]/60 text-zinc-100 text-sm font-medium rounded-xl pl-3 pr-9 py-2 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
               >
                 {trackPool.map((item) => (
                   <option key={item.id} value={item.id}>
@@ -2706,7 +2706,7 @@ export default function DealEscrowAndLegal({
             <button
               type="button"
               onClick={() => setShowOnboardingBanner((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-orange-700 hover:text-orange-800 bg-orange-50/70 hover:bg-orange-100/70 border border-orange-200 rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-600"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-blue-400 hover:text-blue-300 bg-[#2563EB]/10 hover:bg-[#2563EB]/20 border border-[#2563EB]/30 rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
             >
               <HelpCircle className="w-3.5 h-3.5" />
               <span>{showOnboardingBanner ? 'Hide Quick Guide' : 'Quick Guide'}</span>
@@ -2717,7 +2717,7 @@ export default function DealEscrowAndLegal({
                 type="button"
                 onClick={() => setLocalSelectedId(null)}
                 title="Reset selection"
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-zinc-600 hover:text-zinc-900 bg-white border border-zinc-200 rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-600"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-zinc-400 hover:text-white bg-[#18181B] border border-white/[0.08] rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 <span>Reset</span>
@@ -2728,17 +2728,17 @@ export default function DealEscrowAndLegal({
 
         {/* Sub-view switcher: Deal Workspace | Step-by-Step Tutorial | Proof & Manifest Inspector */}
         <div className="pt-3.5 flex flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex items-center bg-zinc-100 p-1 rounded-xl border border-zinc-200/80">
+          <div className="inline-flex items-center bg-white/5 p-1 rounded-xl border border-white/[0.08]">
             <button
               type="button"
               onClick={() => setActiveView('WORKSPACE')}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all duration-150 ${
                 activeView === 'WORKSPACE'
-                  ? 'bg-white text-zinc-900 shadow-2xs border border-zinc-200/70'
-                  : 'text-zinc-600 hover:text-zinc-900'
+                  ? 'bg-[#18181B] text-zinc-100 shadow-2xs border border-white/[0.08]'
+                  : 'text-zinc-400 hover:text-white'
               }`}
             >
-              <SlidersHorizontal className="w-3.5 h-3.5 text-orange-600" />
+              <SlidersHorizontal className="w-3.5 h-3.5 text-blue-400" />
               <span>Deal & Escrow Workspace</span>
             </button>
 
@@ -2747,11 +2747,11 @@ export default function DealEscrowAndLegal({
               onClick={() => setActiveView('GUIDE')}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all duration-150 ${
                 activeView === 'GUIDE'
-                  ? 'bg-white text-zinc-900 shadow-2xs border border-zinc-200/70'
-                  : 'text-zinc-600 hover:text-zinc-900'
+                  ? 'bg-[#18181B] text-zinc-100 shadow-2xs border border-white/[0.08]'
+                  : 'text-zinc-400 hover:text-white'
               }`}
             >
-              <BookOpen className="w-3.5 h-3.5 text-orange-600" />
+              <BookOpen className="w-3.5 h-3.5 text-blue-400" />
               <span>How It Works (Tutorial)</span>
             </button>
 
@@ -2760,17 +2760,17 @@ export default function DealEscrowAndLegal({
               onClick={() => setActiveView('AUDIT_INSPECTOR')}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all duration-150 ${
                 activeView === 'AUDIT_INSPECTOR'
-                  ? 'bg-white text-zinc-900 shadow-2xs border border-zinc-200/70'
-                  : 'text-zinc-600 hover:text-zinc-900'
+                  ? 'bg-[#18181B] text-zinc-100 shadow-2xs border border-white/[0.08]'
+                  : 'text-zinc-400 hover:text-white'
               }`}
             >
-              <Fingerprint className="w-3.5 h-3.5 text-orange-600" />
+              <Fingerprint className="w-3.5 h-3.5 text-blue-400" />
               <span>Provenance & JSON Manifest</span>
             </button>
           </div>
 
           <div className="text-xs text-zinc-500 flex items-center gap-2 tabular-nums">
-            <span className="inline-block w-2 h-2 rounded-full bg-orange-500" />
+            <span className="inline-block w-2 h-2 rounded-full bg-[#3B82F6]" />
             <span>Platform Fee: {(PLATFORM_FEE_RATE * 100).toFixed(0)}%</span>
             <span className="text-zinc-300">|</span>
             <span>RO PF Withholding: {(INDIVIDUAL_WITHHOLDING_RATE * 100).toFixed(0)}%</span>
@@ -2780,13 +2780,13 @@ export default function DealEscrowAndLegal({
 
       {/* Collapsible Onboarding & Explainer Banner */}
       {showOnboardingBanner && activeView === 'WORKSPACE' && (
-        <div className="bg-orange-50/70 border border-orange-200 rounded-2xl p-4 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+        <div className="bg-[#2563EB]/10 border border-[#2563EB]/30 rounded-2xl p-4 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
           <div className="flex items-start gap-3">
-            <div className="w-8 h-8 rounded-lg bg-orange-600 text-white flex items-center justify-center shrink-0 mt-0.5">
+            <div className="w-8 h-8 rounded-lg bg-[#2563EB] text-white flex items-center justify-center shrink-0 mt-0.5">
               <Sparkles className="w-4 h-4" />
             </div>
-            <div className="text-xs text-zinc-700 space-y-1">
-              <p className="text-sm font-semibold text-zinc-900">
+            <div className="text-xs text-zinc-300 space-y-1">
+              <p className="text-sm font-semibold text-zinc-100">
                 3-Step Deal Sealing Flow: Provenance Check → 100% Split & Tax → Seal & Export PDF
               </p>
               <p className="leading-relaxed">
@@ -2798,7 +2798,7 @@ export default function DealEscrowAndLegal({
             <button
               type="button"
               onClick={() => setActiveView('GUIDE')}
-              className="px-3 py-1.5 bg-white hover:bg-orange-100/60 text-orange-800 border border-orange-300 rounded-lg text-xs font-semibold transition-colors"
+              className="px-3 py-1.5 bg-[#18181B] hover:bg-[#2563EB]/20 text-blue-300 border border-[#2563EB]/40 rounded-lg text-xs font-semibold transition-colors"
             >
               Full Walkthrough
             </button>
@@ -2806,7 +2806,7 @@ export default function DealEscrowAndLegal({
               type="button"
               onClick={() => setShowOnboardingBanner(false)}
               aria-label="Dismiss quick guide banner"
-              className="p-1.5 text-zinc-500 hover:text-zinc-800 rounded-lg"
+              className="p-1.5 text-zinc-500 hover:text-white rounded-lg"
             >
               <X className="w-4 h-4" />
             </button>
@@ -2817,11 +2817,11 @@ export default function DealEscrowAndLegal({
       {/* VIEW 2: STEP-BY-STEP USER TUTORIAL & BUSINESS EXPLAINER */}
       {activeView === 'GUIDE' && (
         <div className="space-y-4">
-          <div className="bg-white border border-zinc-200 rounded-2xl p-5">
-            <h3 className="text-lg font-bold text-zinc-900 tracking-tight">
+          <div className="bg-[#18181B] border border-white/[0.08] rounded-2xl p-5">
+            <h3 className="text-lg font-bold text-zinc-100 tracking-tight">
               Complete User Guide — How Deal Escrow, Seal & Legal PDF Work
             </h3>
-            <p className="text-sm text-zinc-600 mt-1">
+            <p className="text-sm text-zinc-400 mt-1">
               Every control in this module maps to a concrete rights, tax, or commercial risk. Expand any step below to see what happens under the hood and how to test it cleanly.
             </p>
 
@@ -2831,21 +2831,21 @@ export default function DealEscrowAndLegal({
                 return (
                   <div
                     key={item.stepNumber}
-                    className="border border-zinc-200 rounded-xl overflow-hidden bg-white"
+                    className="border border-white/[0.08] rounded-xl overflow-hidden bg-[#18181B]"
                   >
                     <button
                       type="button"
                       onClick={() =>
                         setExpandedStep((prev) => (prev === item.stepNumber ? null : item.stepNumber))
                       }
-                      className="w-full p-4 text-left flex items-center justify-between gap-4 hover:bg-zinc-50/80 transition-colors"
+                      className="w-full p-4 text-left flex items-center justify-between gap-4 hover:bg-white/5 transition-colors"
                     >
                       <div className="flex items-center gap-3">
-                        <span className="w-7 h-7 rounded-full bg-orange-600 text-white text-xs font-bold flex items-center justify-center tabular-nums shrink-0">
+                        <span className="w-7 h-7 rounded-full bg-[#2563EB] text-white text-xs font-bold flex items-center justify-center tabular-nums shrink-0">
                           {item.stepNumber}
                         </span>
                         <div>
-                          <div className="text-sm font-semibold text-zinc-900">{item.title}</div>
+                          <div className="text-sm font-semibold text-zinc-100">{item.title}</div>
                           <div className="text-xs text-zinc-500">{item.subtitle}</div>
                         </div>
                       </div>
@@ -2857,19 +2857,19 @@ export default function DealEscrowAndLegal({
                     </button>
 
                     {isOpen && (
-                      <div className="px-4 pb-4 pt-2 border-t border-zinc-100 bg-zinc-50/40 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                      <div className="px-4 pb-4 pt-2 border-t border-white/[0.06] bg-white/[0.03] grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
                         <div className="space-y-2">
                           <div>
-                            <span className="font-semibold text-zinc-900 uppercase tracking-wider text-[11px] block">
+                            <span className="font-semibold text-zinc-100 uppercase tracking-wider text-[11px] block">
                               What It Does
                             </span>
-                            <p className="text-zinc-700 mt-0.5 leading-relaxed">{item.whatItDoes}</p>
+                            <p className="text-zinc-300 mt-0.5 leading-relaxed">{item.whatItDoes}</p>
                           </div>
                           <div>
-                            <span className="font-semibold text-zinc-900 uppercase tracking-wider text-[11px] block">
+                            <span className="font-semibold text-zinc-100 uppercase tracking-wider text-[11px] block">
                               Why It Matters
                             </span>
-                            <p className="text-zinc-700 mt-0.5 leading-relaxed">
+                            <p className="text-zinc-300 mt-0.5 leading-relaxed">
                               {item.whyItMattersForBusiness}
                             </p>
                           </div>
@@ -2877,16 +2877,16 @@ export default function DealEscrowAndLegal({
 
                         <div className="space-y-2">
                           <div>
-                            <span className="font-semibold text-zinc-900 uppercase tracking-wider text-[11px] block">
+                            <span className="font-semibold text-zinc-100 uppercase tracking-wider text-[11px] block">
                               How to Test It Now
                             </span>
-                            <ul className="mt-1 space-y-1 text-zinc-700 list-disc pl-4">
+                            <ul className="mt-1 space-y-1 text-zinc-300 list-disc pl-4">
                               {item.howToTest.map((stepLine, idx) => (
                                 <li key={idx}>{stepLine}</li>
                               ))}
                             </ul>
                           </div>
-                          <div className="bg-amber-50 border border-amber-200 rounded-lg p-2.5 text-amber-900">
+                          <div className="bg-amber-500/10 border border-amber-500/20 rounded-lg p-2.5 text-amber-300">
                             <strong className="font-semibold">Watch out: </strong>
                             {item.commonPitfall}
                           </div>
@@ -2898,14 +2898,14 @@ export default function DealEscrowAndLegal({
               })}
             </div>
 
-            <div className="mt-5 pt-4 border-t border-zinc-100 flex items-center justify-between">
+            <div className="mt-5 pt-4 border-t border-white/[0.06] flex items-center justify-between">
               <span className="text-xs text-zinc-500">
                 Ready to configure splits and generate your PDF agreement?
               </span>
               <button
                 type="button"
                 onClick={() => setActiveView('WORKSPACE')}
-                className="inline-flex items-center gap-1.5 px-4 py-2 bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold rounded-lg transition-colors"
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold rounded-lg transition-colors"
               >
                 <span>Back to Deal Workspace</span>
                 <ArrowRight className="w-3.5 h-3.5" />
@@ -2917,13 +2917,13 @@ export default function DealEscrowAndLegal({
 
       {/* VIEW 3: PROVENANCE & LIVE MANIFEST INSPECTOR */}
       {activeView === 'AUDIT_INSPECTOR' && (
-        <div className="bg-white border border-zinc-200 rounded-2xl p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-zinc-100">
+        <div className="bg-[#18181B] border border-white/[0.08] rounded-2xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/[0.06]">
             <div>
-              <h3 className="text-base font-bold text-zinc-900">
+              <h3 className="text-base font-bold text-zinc-100">
                 Live Cryptographic & Export Manifest Inspector
               </h3>
-              <p className="text-xs text-zinc-600 mt-0.5">
+              <p className="text-xs text-zinc-400 mt-0.5">
                 Inspect the exact metadata and financial payload embedded inside the Sync ZIP bundle (`clearance_manifest.json`).
               </p>
             </div>
@@ -2936,16 +2936,16 @@ export default function DealEscrowAndLegal({
                     track.sha256Hash
                   )
                 }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-zinc-50 hover:bg-zinc-100 border border-zinc-200 rounded-lg text-zinc-800"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#222226] hover:bg-white/10 border border-white/[0.08] rounded-lg text-zinc-200"
               >
                 {copiedValue === 'sha256' ? (
                   <>
-                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
                     <span>SHA-256 Copied</span>
                   </>
                 ) : (
                   <>
-                    <Copy className="w-3.5 h-3.5 text-zinc-600" />
+                    <Copy className="w-3.5 h-3.5 text-zinc-400" />
                     <span>Copy SHA-256</span>
                   </>
                 )}
@@ -2953,7 +2953,7 @@ export default function DealEscrowAndLegal({
               <button
                 type="button"
                 onClick={() => setActiveView('WORKSPACE')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-orange-600 hover:bg-orange-700 text-white rounded-lg"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#2563EB] hover:bg-[#1D4ED8] text-white rounded-lg"
               >
                 <span>Return to Deal</span>
               </button>
@@ -2961,48 +2961,48 @@ export default function DealEscrowAndLegal({
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs tabular-nums">
-            <div className="border border-zinc-200 rounded-xl p-3.5 bg-zinc-50/60">
+            <div className="border border-white/[0.08] rounded-xl p-3.5 bg-white/[0.03]">
               <span className="text-zinc-500 uppercase font-semibold text-[10px] tracking-wider block">
                 Provenance Gate
               </span>
-              <span className="text-sm font-bold text-zinc-900 mt-1 block">
+              <span className="text-sm font-bold text-zinc-100 mt-1 block">
                 {isBlockedByCompliance ? 'QUARANTINED / BLOCKED' : 'C2PA VERIFIED'}
               </span>
-              <span className="text-zinc-600 mt-0.5 block">
+              <span className="text-zinc-400 mt-0.5 block">
                 Watermark: <code className="font-mono">{track.watermarkHexId}</code>
               </span>
             </div>
 
-            <div className="border border-zinc-200 rounded-xl p-3.5 bg-zinc-50/60">
+            <div className="border border-white/[0.08] rounded-xl p-3.5 bg-white/[0.03]">
               <span className="text-zinc-500 uppercase font-semibold text-[10px] tracking-wider block">
                 Split Sum Check
               </span>
               <span
                 className={`text-sm font-bold mt-1 block ${
-                  isSplitValid ? 'text-emerald-700' : 'text-red-700'
+                  isSplitValid ? 'text-emerald-400' : 'text-rose-400'
                 }`}
               >
                 {totalSplitPercent.toFixed(1)}% / 100.0%
               </span>
-              <span className="text-zinc-600 mt-0.5 block">
+              <span className="text-zinc-400 mt-0.5 block">
                 Net Pool: {formatEur(netEscrowEur)}
               </span>
             </div>
 
-            <div className="border border-zinc-200 rounded-xl p-3.5 bg-zinc-50/60">
+            <div className="border border-white/[0.08] rounded-xl p-3.5 bg-white/[0.03]">
               <span className="text-zinc-500 uppercase font-semibold text-[10px] tracking-wider block">
                 Tax & Counterparty
               </span>
-              <span className="text-sm font-bold text-zinc-900 mt-1 block">
+              <span className="text-sm font-bold text-zinc-100 mt-1 block">
                 {entityType} • {TAX_REGIME_OPTIONS[taxRegime].badge}
               </span>
-              <span className="text-zinc-600 mt-0.5 block font-mono">
+              <span className="text-zinc-400 mt-0.5 block font-mono">
                 {taxValidation.normalized || 'MISSING_ID'}
               </span>
             </div>
           </div>
 
-          <pre className="bg-zinc-900 text-zinc-100 text-xs font-mono p-4 rounded-xl overflow-x-auto leading-relaxed">
+          <pre className="bg-[#121214] border border-white/[0.08] text-zinc-100 text-xs font-mono p-4 rounded-xl overflow-x-auto leading-relaxed">
             {JSON.stringify(
               {
                 dealId: track.id,
@@ -3042,11 +3042,11 @@ export default function DealEscrowAndLegal({
         <>
           {/* 3-Step Progress Bar */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-            <div className="flex items-center gap-2.5 bg-white border border-zinc-200 rounded-xl px-4 py-3 text-zinc-800">
+            <div className="flex items-center gap-2.5 bg-[#18181B] border border-white/[0.08] rounded-xl px-4 py-3 text-zinc-200">
               {isBlockedByCompliance ? (
-                <ShieldAlert className="w-4 h-4 text-red-600 shrink-0" />
+                <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
               ) : (
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
               )}
               <div>
                 <span className="font-semibold block">1. Provenance & C2PA Check</span>
@@ -3056,11 +3056,11 @@ export default function DealEscrowAndLegal({
               </div>
             </div>
 
-            <div className="flex items-center gap-2.5 bg-white border border-zinc-200 rounded-xl px-4 py-3 text-zinc-800">
+            <div className="flex items-center gap-2.5 bg-[#18181B] border border-white/[0.08] rounded-xl px-4 py-3 text-zinc-200">
               {isSplitValid && taxValidation.valid ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
               ) : (
-                <span className="w-5 h-5 rounded-full bg-orange-600 text-white text-[11px] font-bold flex items-center justify-center tabular-nums shrink-0">
+                <span className="w-5 h-5 rounded-full bg-[#2563EB] text-white text-[11px] font-bold flex items-center justify-center tabular-nums shrink-0">
                   2
                 </span>
               )}
@@ -3075,14 +3075,14 @@ export default function DealEscrowAndLegal({
             <div
               className={`flex items-center gap-2.5 rounded-xl px-4 py-3 border ${
                 isTrackCleared
-                  ? 'bg-emerald-50/80 border-emerald-200 text-emerald-950'
-                  : 'bg-white border-orange-200 text-zinc-900'
+                  ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-200'
+                  : 'bg-[#18181B] border-[#2563EB]/30 text-zinc-100'
               }`}
             >
               {isTrackCleared ? (
-                <BadgeCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                <BadgeCheck className="w-4 h-4 text-emerald-400 shrink-0" />
               ) : (
-                <span className="w-5 h-5 rounded-full bg-orange-600 text-white text-[11px] font-bold flex items-center justify-center tabular-nums shrink-0">
+                <span className="w-5 h-5 rounded-full bg-[#2563EB] text-white text-[11px] font-bold flex items-center justify-center tabular-nums shrink-0">
                   3
                 </span>
               )}
@@ -3099,14 +3099,14 @@ export default function DealEscrowAndLegal({
           {isBlockedByCompliance && (
             <div
               role="alert"
-              className="bg-red-50 border border-red-200 rounded-2xl p-4 flex items-start gap-3"
+              className="bg-rose-500/10 border border-rose-500/20 rounded-2xl p-4 flex items-start gap-3"
             >
-              <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+              <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
               <div className="text-sm">
-                <p className="font-semibold text-red-950">
+                <p className="font-semibold text-rose-200">
                   Deal Seal Blocked: AI Quarantine / Missing C2PA Provenance
                 </p>
-                <p className="text-red-800 text-xs mt-1 leading-relaxed">
+                <p className="text-rose-300 text-xs mt-1 leading-relaxed">
                   This recording is flagged in quarantine or lacks a verified C2PA cryptographic manifest. Under ClearVault B2B and EU AI Act safeguards, escrow locking, legal contract signing, and sync bundle exports are disabled until raw human stems are verified.
                 </p>
               </div>
@@ -3115,14 +3115,14 @@ export default function DealEscrowAndLegal({
 
           {/* Confirmation Banner After Deal Is Sealed */}
           {isTrackCleared && (
-            <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
               <div className="flex items-start gap-3">
-                <BadgeCheck className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                <BadgeCheck className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
                 <div className="text-sm">
-                  <p className="font-semibold text-emerald-950">
+                  <p className="font-semibold text-emerald-200">
                     Deal Sealed, Escrow Locked & Master Cleared for Commercial Use
                   </p>
-                  <p className="text-emerald-800 text-xs mt-0.5 tabular-nums">
+                  <p className="text-emerald-300 text-xs mt-0.5 tabular-nums">
                     {receipt
                       ? `Escrow TX: ${receipt.transactionId} • Seal: ${receipt.sealCertificateCode} • Sealed ${receipt.clearedAtReadable}`
                       : 'Status CLEARED active — legal PDF deed and sync bundle ZIP are ready for download.'}
@@ -3134,7 +3134,7 @@ export default function DealEscrowAndLegal({
                 <button
                   type="button"
                   onClick={handleDownloadPdf}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-emerald-100/60 text-emerald-900 border border-emerald-300 text-xs font-semibold rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#18181B] hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-xs font-semibold rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
                 >
                   <FileText className="w-3.5 h-3.5" />
                   <span>Download Legal PDF</span>
@@ -3143,7 +3143,7 @@ export default function DealEscrowAndLegal({
                   type="button"
                   onClick={handleDownloadSyncZip}
                   disabled={isBuildingZip}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
                 >
                   <Archive className="w-3.5 h-3.5" />
                   <span>{isBuildingZip ? 'Building ZIP...' : 'Download Sync ZIP'}</span>
@@ -3157,17 +3157,17 @@ export default function DealEscrowAndLegal({
             {/* Left Column (2/3) */}
             <div className="lg:col-span-2 space-y-6">
               {/* Card 1: Selected Recording & Provenance Audit */}
-              <div className="bg-white border border-zinc-200 rounded-2xl overflow-hidden shadow-2xs">
-                <div className="p-5 border-b border-zinc-200 bg-zinc-50/70 flex flex-wrap justify-between items-start gap-3">
+              <div className="bg-[#18181B] border border-white/[0.08] rounded-2xl overflow-hidden shadow-2xs">
+                <div className="p-5 border-b border-white/[0.08] bg-white/[0.03] flex flex-wrap justify-between items-start gap-3">
                   <div>
                     <span className="text-[11px] font-semibold text-zinc-500 uppercase tracking-wider">
                       Selected Recording
                     </span>
-                    <h3 className="text-lg font-bold text-zinc-900 mt-0.5">
+                    <h3 className="text-lg font-bold text-zinc-100 mt-0.5">
                       {track.title}
                     </h3>
-                    <div className="flex flex-wrap items-center gap-2 mt-1 text-xs text-zinc-600 tabular-nums">
-                      <span className="font-semibold text-zinc-900">{track.creatorName}</span>
+                    <div className="flex flex-wrap items-center gap-2 mt-1 text-xs text-zinc-400 tabular-nums">
+                      <span className="font-semibold text-zinc-100">{track.creatorName}</span>
                       <span className="text-zinc-300">•</span>
                       <span>{track.bpm} BPM</span>
                       <span className="text-zinc-300">•</span>
@@ -3178,10 +3178,10 @@ export default function DealEscrowAndLegal({
                   <span
                     className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border ${
                       isTrackCleared
-                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
                         : isBlockedByCompliance
-                        ? 'bg-red-50 text-red-700 border-red-200'
-                        : 'bg-amber-50 text-amber-800 border-amber-200'
+                        ? 'bg-rose-500/10 text-rose-400 border-rose-500/20'
+                        : 'bg-amber-500/10 text-amber-300 border-amber-500/20'
                     }`}
                   >
                     {isTrackCleared ? (
@@ -3204,12 +3204,12 @@ export default function DealEscrowAndLegal({
                 </div>
 
                 <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                  <div className="border border-zinc-200 rounded-xl p-4 bg-white flex items-start justify-between gap-3">
+                  <div className="border border-white/[0.08] rounded-xl p-4 bg-[#18181B] flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <span className="text-[10px] text-zinc-500 uppercase font-semibold tracking-wider block">
                         C2PA & Origin Attestation
                       </span>
-                      <span className="text-sm font-bold text-zinc-900 mt-0.5 block">
+                      <span className="text-sm font-bold text-zinc-100 mt-0.5 block">
                         {isBlockedByCompliance
                           ? 'Unverified / Quarantined'
                           : '100% Human-Made Verified'}
@@ -3225,7 +3225,7 @@ export default function DealEscrowAndLegal({
                           type="button"
                           onClick={() => setShowFullHash((prev) => !prev)}
                           title={showFullHash ? 'Collapse hash' : 'Expand full SHA-256'}
-                          className="text-zinc-400 hover:text-zinc-700 shrink-0"
+                          className="text-zinc-400 hover:text-white shrink-0"
                         >
                           {showFullHash ? (
                             <EyeOff className="w-3.5 h-3.5" />
@@ -3236,18 +3236,18 @@ export default function DealEscrowAndLegal({
                       </div>
                     </div>
                     {isBlockedByCompliance ? (
-                      <ShieldAlert className="w-5 h-5 text-red-600 shrink-0" />
+                      <ShieldAlert className="w-5 h-5 text-rose-400 shrink-0" />
                     ) : (
-                      <ShieldCheck className="w-5 h-5 text-emerald-600 shrink-0" />
+                      <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0" />
                     )}
                   </div>
 
-                  <div className="border border-zinc-200 rounded-xl p-4 bg-white flex items-start justify-between gap-3">
+                  <div className="border border-white/[0.08] rounded-xl p-4 bg-[#18181B] flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <span className="text-[10px] text-zinc-500 uppercase font-semibold tracking-wider block">
                         AudioSeal Forensic Watermark
                       </span>
-                      <span className="text-sm font-mono font-bold text-zinc-900 mt-0.5 block tabular-nums">
+                      <span className="text-sm font-mono font-bold text-zinc-100 mt-0.5 block tabular-nums">
                         {track.watermarkHexId}
                       </span>
                       <span className="text-zinc-500 mt-1.5 block leading-relaxed">
@@ -3257,26 +3257,26 @@ export default function DealEscrowAndLegal({
                       </span>
                     </div>
                     {isTrackCleared ? (
-                      <Unlock className="w-5 h-5 text-emerald-600 shrink-0" />
+                      <Unlock className="w-5 h-5 text-emerald-400 shrink-0" />
                     ) : (
-                      <Lock className="w-5 h-5 text-orange-600 shrink-0" />
+                      <Lock className="w-5 h-5 text-blue-400 shrink-0" />
                     )}
                   </div>
                 </div>
               </div>
 
               {/* Card 2: 100.0% Split Calculator & Industry Presets */}
-              <div className="bg-white border border-zinc-200 rounded-2xl overflow-hidden shadow-2xs">
-                <div className="p-5 border-b border-zinc-200 flex flex-wrap items-center justify-between gap-3">
+              <div className="bg-[#18181B] border border-white/[0.08] rounded-2xl overflow-hidden shadow-2xs">
+                <div className="p-5 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5">
-                    <div className="w-9 h-9 rounded-xl bg-orange-50 border border-orange-200 text-orange-600 flex items-center justify-center">
+                    <div className="w-9 h-9 rounded-xl bg-[#2563EB]/10 border border-[#2563EB]/30 text-blue-400 flex items-center justify-center">
                       <Sliders className="w-4 h-4" />
                     </div>
                     <div>
-                      <h3 className="text-base font-bold text-zinc-900">
+                      <h3 className="text-base font-bold text-zinc-100">
                         Revenue & Rights Split (Master & Publishing)
                       </h3>
-                      <p className="text-xs text-zinc-600">
+                      <p className="text-xs text-zinc-400">
                         {isTrackCleared
                           ? 'Splits are contractually locked for this sealed transaction.'
                           : 'Allocations must sum to exactly 100.0% to enable escrow sealing and payouts.'}
@@ -3288,8 +3288,8 @@ export default function DealEscrowAndLegal({
                     <span
                       className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold border tabular-nums ${
                         isSplitValid
-                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                          : 'bg-red-50 text-red-700 border-red-200'
+                          ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                          : 'bg-rose-500/10 text-rose-400 border-rose-500/20'
                       }`}
                     >
                       <Scale className="w-3.5 h-3.5" />
@@ -3300,7 +3300,7 @@ export default function DealEscrowAndLegal({
                       <button
                         type="button"
                         onClick={handleAutoBalance}
-                        className="px-2.5 py-1 text-xs font-semibold text-orange-700 hover:text-orange-800 bg-orange-50 hover:bg-orange-100 border border-orange-200 rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-600"
+                        className="px-2.5 py-1 text-xs font-semibold text-blue-400 hover:text-blue-300 bg-[#2563EB]/10 hover:bg-[#2563EB]/20 border border-[#2563EB]/30 rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
                       >
                         Auto-Balance to 100%
                       </button>
@@ -3328,15 +3328,15 @@ export default function DealEscrowAndLegal({
                               onClick={() => handleApplyPreset(preset)}
                               className={`text-left p-2.5 rounded-xl border transition-all duration-150 ${
                                 isSelected
-                                  ? 'bg-orange-50/80 border-orange-400 text-zinc-900'
-                                  : 'bg-zinc-50/60 hover:bg-zinc-100/70 border-zinc-200 text-zinc-700'
+                                  ? 'bg-[#2563EB]/10 border-[#2563EB]/60 text-zinc-100'
+                                  : 'bg-white/[0.03] hover:bg-white/10 border-white/[0.08] text-zinc-300'
                               }`}
                             >
                               <div className="flex items-center justify-between gap-1">
-                                <span className="text-xs font-bold text-zinc-900">
+                                <span className="text-xs font-bold text-zinc-100">
                                   {preset.label}
                                 </span>
-                                <span className="text-[10px] font-mono font-semibold text-orange-700 bg-white border border-orange-200 px-1.5 py-0.5 rounded tabular-nums">
+                                <span className="text-[10px] font-mono font-semibold text-blue-400 bg-[#18181B] border border-[#2563EB]/30 px-1.5 py-0.5 rounded tabular-nums">
                                   {preset.tag}
                                 </span>
                               </div>
@@ -3354,7 +3354,7 @@ export default function DealEscrowAndLegal({
                   <div className="space-y-2 pt-2">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
                       <div>
-                        <span className="font-semibold text-zinc-900">
+                        <span className="font-semibold text-zinc-100">
                           Lead Creator ({track.creatorName})
                         </span>
                         <span className="text-xs text-zinc-500 ml-2">Master + Composition</span>
@@ -3362,11 +3362,11 @@ export default function DealEscrowAndLegal({
                       <div className="flex items-center gap-3 tabular-nums">
                         <span className="text-xs text-zinc-500">
                           Net:{' '}
-                          <strong className="text-zinc-900 font-mono">
+                          <strong className="text-zinc-100 font-mono">
                             {formatEur(creatorPayoutEur)}
                           </strong>
                         </span>
-                        <div className="flex items-center border border-zinc-200 rounded-lg bg-white overflow-hidden focus-within:ring-2 focus-within:ring-orange-600">
+                        <div className="flex items-center border border-white/15 rounded-lg bg-[#121214] overflow-hidden focus-within:ring-2 focus-within:ring-[#2563EB]">
                           <input
                             type="number"
                             min={0}
@@ -3379,9 +3379,9 @@ export default function DealEscrowAndLegal({
                               setCreatorSplit(clampPercent(e.target.value));
                               setSelectedPreset('CUSTOM');
                             }}
-                            className="w-16 px-2 py-1 text-right text-sm font-mono font-semibold text-zinc-900 focus:outline-none disabled:bg-zinc-50 disabled:text-zinc-500"
+                            className="w-16 bg-transparent px-2 py-1 text-right text-sm font-mono font-semibold text-zinc-100 tabular-nums focus:outline-none disabled:bg-white/5 disabled:text-zinc-500"
                           />
-                          <span className="px-2 py-1 text-xs text-zinc-500 bg-zinc-50 border-l border-zinc-200">
+                          <span className="px-2 py-1 text-xs text-zinc-500 bg-[#222226] border-l border-white/[0.08]">
                             %
                           </span>
                         </div>
@@ -3399,15 +3399,15 @@ export default function DealEscrowAndLegal({
                         setCreatorSplit(clampPercent(e.target.value));
                         setSelectedPreset('CUSTOM');
                       }}
-                      className="w-full accent-orange-600 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="w-full accent-[#2563EB] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                     />
                   </div>
 
                   {/* Row 2: Co-Producer / Topliner */}
-                  <div className="space-y-2 pt-3 border-t border-zinc-100">
+                  <div className="space-y-2 pt-3 border-t border-white/[0.06]">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
                       <div>
-                        <span className="font-semibold text-zinc-900">
+                        <span className="font-semibold text-zinc-100">
                           Co-Producer / Topliner
                         </span>
                         <span className="text-xs text-zinc-500 ml-2">Registered Collaborator</span>
@@ -3415,11 +3415,11 @@ export default function DealEscrowAndLegal({
                       <div className="flex items-center gap-3 tabular-nums">
                         <span className="text-xs text-zinc-500">
                           Net:{' '}
-                          <strong className="text-zinc-900 font-mono">
+                          <strong className="text-zinc-100 font-mono">
                             {formatEur(coProducerPayoutEur)}
                           </strong>
                         </span>
-                        <div className="flex items-center border border-zinc-200 rounded-lg bg-white overflow-hidden focus-within:ring-2 focus-within:ring-orange-600">
+                        <div className="flex items-center border border-white/15 rounded-lg bg-[#121214] overflow-hidden focus-within:ring-2 focus-within:ring-[#2563EB]">
                           <input
                             type="number"
                             min={0}
@@ -3432,9 +3432,9 @@ export default function DealEscrowAndLegal({
                               setCoProducerSplit(clampPercent(e.target.value));
                               setSelectedPreset('CUSTOM');
                             }}
-                            className="w-16 px-2 py-1 text-right text-sm font-mono font-semibold text-zinc-900 focus:outline-none disabled:bg-zinc-50 disabled:text-zinc-500"
+                            className="w-16 bg-transparent px-2 py-1 text-right text-sm font-mono font-semibold text-zinc-100 tabular-nums focus:outline-none disabled:bg-white/5 disabled:text-zinc-500"
                           />
-                          <span className="px-2 py-1 text-xs text-zinc-500 bg-zinc-50 border-l border-zinc-200">
+                          <span className="px-2 py-1 text-xs text-zinc-500 bg-[#222226] border-l border-white/[0.08]">
                             %
                           </span>
                         </div>
@@ -3452,15 +3452,15 @@ export default function DealEscrowAndLegal({
                         setCoProducerSplit(clampPercent(e.target.value));
                         setSelectedPreset('CUSTOM');
                       }}
-                      className="w-full accent-orange-600 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="w-full accent-[#2563EB] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                     />
                   </div>
 
                   {/* Row 3: Label / Sync Publisher */}
-                  <div className="space-y-2 pt-3 border-t border-zinc-100">
+                  <div className="space-y-2 pt-3 border-t border-white/[0.06]">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
                       <div>
-                        <span className="font-semibold text-zinc-900">
+                        <span className="font-semibold text-zinc-100">
                           Label / Sync Publisher
                         </span>
                         <span className="text-xs text-zinc-500 ml-2">Commercial Exploitation Share</span>
@@ -3468,11 +3468,11 @@ export default function DealEscrowAndLegal({
                       <div className="flex items-center gap-3 tabular-nums">
                         <span className="text-xs text-zinc-500">
                           Net:{' '}
-                          <strong className="text-zinc-900 font-mono">
+                          <strong className="text-zinc-100 font-mono">
                             {formatEur(labelPayoutEur)}
                           </strong>
                         </span>
-                        <div className="flex items-center border border-zinc-200 rounded-lg bg-white overflow-hidden focus-within:ring-2 focus-within:ring-orange-600">
+                        <div className="flex items-center border border-white/15 rounded-lg bg-[#121214] overflow-hidden focus-within:ring-2 focus-within:ring-[#2563EB]">
                           <input
                             type="number"
                             min={0}
@@ -3485,9 +3485,9 @@ export default function DealEscrowAndLegal({
                               setLabelSplit(clampPercent(e.target.value));
                               setSelectedPreset('CUSTOM');
                             }}
-                            className="w-16 px-2 py-1 text-right text-sm font-mono font-semibold text-zinc-900 focus:outline-none disabled:bg-zinc-50 disabled:text-zinc-500"
+                            className="w-16 bg-transparent px-2 py-1 text-right text-sm font-mono font-semibold text-zinc-100 tabular-nums focus:outline-none disabled:bg-white/5 disabled:text-zinc-500"
                           />
-                          <span className="px-2 py-1 text-xs text-zinc-500 bg-zinc-50 border-l border-zinc-200">
+                          <span className="px-2 py-1 text-xs text-zinc-500 bg-[#222226] border-l border-white/[0.08]">
                             %
                           </span>
                         </div>
@@ -3505,14 +3505,14 @@ export default function DealEscrowAndLegal({
                         setLabelSplit(clampPercent(e.target.value));
                         setSelectedPreset('CUSTOM');
                       }}
-                      className="w-full accent-orange-600 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="w-full accent-[#2563EB] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                     />
                   </div>
 
                   {!isSplitValid && !isTrackCleared && (
-                    <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 flex items-center justify-between gap-3 text-xs text-amber-950 tabular-nums">
+                    <div className="bg-amber-500/10 border border-amber-500/20 rounded-xl p-3 flex items-center justify-between gap-3 text-xs text-amber-200 tabular-nums">
                       <div className="flex items-center gap-2">
-                        <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                        <AlertCircle className="w-4 h-4 text-amber-300 shrink-0" />
                         <span>
                           {splitDelta > 0
                             ? `${splitDelta.toFixed(1)}% remaining to reach exactly 100.0%.`
@@ -3522,7 +3522,7 @@ export default function DealEscrowAndLegal({
                       <button
                         type="button"
                         onClick={handleAutoBalance}
-                        className="font-bold underline hover:text-amber-950 shrink-0"
+                        className="font-bold underline hover:text-amber-100 shrink-0"
                       >
                         Fix to 100.0%
                       </button>
@@ -3530,16 +3530,16 @@ export default function DealEscrowAndLegal({
                   )}
 
                   {/* Streaming Royalty Simulator (Post-Release DSP Backend) */}
-                  <div className="pt-4 border-t border-zinc-200">
-                    <div className="bg-zinc-50/90 border border-zinc-200 rounded-xl p-4 space-y-3">
+                  <div className="pt-4 border-t border-white/[0.08]">
+                    <div className="bg-white/[0.03] border border-white/[0.08] rounded-xl p-4 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
-                          <TrendingUp className="w-4 h-4 text-orange-600" />
-                          <span className="text-xs font-bold text-zinc-900">
+                          <TrendingUp className="w-4 h-4 text-blue-400" />
+                          <span className="text-xs font-bold text-zinc-100">
                             Post-Release Streaming Royalty Simulator (DSP Backend)
                           </span>
                         </div>
-                        <span className="text-xs font-mono font-bold text-orange-700 bg-orange-50 border border-orange-200 px-2.5 py-0.5 rounded-full tabular-nums">
+                        <span className="text-xs font-mono font-bold text-blue-400 bg-[#2563EB]/10 border border-[#2563EB]/30 px-2.5 py-0.5 rounded-full tabular-nums">
                           {projectedStreams.toLocaleString('en-US')} streams
                         </span>
                       </div>
@@ -3552,31 +3552,31 @@ export default function DealEscrowAndLegal({
                         aria-label="Projected DSP streams volume"
                         value={projectedStreams}
                         onChange={(e) => setProjectedStreams(Number(e.target.value))}
-                        className="w-full accent-orange-600 cursor-pointer"
+                        className="w-full accent-[#2563EB] cursor-pointer"
                       />
 
                       <div className="grid grid-cols-3 gap-2.5 pt-1 text-xs tabular-nums">
-                        <div className="bg-white border border-zinc-200 rounded-lg p-2.5">
+                        <div className="bg-[#18181B] border border-white/[0.08] rounded-lg p-2.5">
                           <span className="text-zinc-500 block">
                             Lead Creator ({creatorSplit.toFixed(1)}%)
                           </span>
-                          <span className="font-mono font-bold text-zinc-900 text-sm mt-0.5 block">
+                          <span className="font-mono font-bold text-zinc-100 text-sm mt-0.5 block">
                             {formatEur(creatorStreamNetEur)}
                           </span>
                         </div>
-                        <div className="bg-white border border-zinc-200 rounded-lg p-2.5">
+                        <div className="bg-[#18181B] border border-white/[0.08] rounded-lg p-2.5">
                           <span className="text-zinc-500 block">
                             Co-Producer ({coProducerSplit.toFixed(1)}%)
                           </span>
-                          <span className="font-mono font-bold text-zinc-900 text-sm mt-0.5 block">
+                          <span className="font-mono font-bold text-zinc-100 text-sm mt-0.5 block">
                             {formatEur(coProducerStreamNetEur)}
                           </span>
                         </div>
-                        <div className="bg-white border border-zinc-200 rounded-lg p-2.5">
+                        <div className="bg-[#18181B] border border-white/[0.08] rounded-lg p-2.5">
                           <span className="text-zinc-500 block">
                             Label ({labelSplit.toFixed(1)}%)
                           </span>
-                          <span className="font-mono font-bold text-zinc-900 text-sm mt-0.5 block">
+                          <span className="font-mono font-bold text-zinc-100 text-sm mt-0.5 block">
                             {formatEur(labelStreamNetEur)}
                           </span>
                         </div>
@@ -3592,16 +3592,16 @@ export default function DealEscrowAndLegal({
               </div>
 
               {/* Card 3: Legal Entity, Tax Routing & Commercial Scope */}
-              <div className="bg-white border border-zinc-200 rounded-2xl overflow-hidden shadow-2xs">
-                <div className="p-5 border-b border-zinc-200 flex items-center gap-2.5">
-                  <div className="w-9 h-9 rounded-xl bg-orange-50 border border-orange-200 text-orange-600 flex items-center justify-center">
+              <div className="bg-[#18181B] border border-white/[0.08] rounded-2xl overflow-hidden shadow-2xs">
+                <div className="p-5 border-b border-white/[0.08] flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-[#2563EB]/10 border border-[#2563EB]/30 text-blue-400 flex items-center justify-center">
                     <Landmark className="w-4 h-4" />
                   </div>
                   <div>
-                    <h3 className="text-base font-bold text-zinc-900">
+                    <h3 className="text-base font-bold text-zinc-100">
                       Legal Entity, Tax Routing & Commercial Scope
                     </h3>
-                    <p className="text-xs text-zinc-600">
+                    <p className="text-xs text-zinc-400">
                       Entity details, tax jurisdiction, and licensing scope written into the PDF contract and payout ledger.
                     </p>
                   </div>
@@ -3610,10 +3610,10 @@ export default function DealEscrowAndLegal({
                 <div className="p-5 space-y-4">
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                     <div>
-                      <label className="block text-xs font-semibold text-zinc-700 mb-1.5">
+                      <label className="block text-xs font-semibold text-zinc-300 mb-1.5">
                         Legal Entity Type
                       </label>
-                      <div className="grid grid-cols-3 gap-1.5 bg-zinc-100 p-1 rounded-xl border border-zinc-200">
+                      <div className="grid grid-cols-3 gap-1.5 bg-white/5 p-1 rounded-xl border border-white/[0.08]">
                         {(['SRL', 'PFA', 'INDIVIDUAL'] as const).map((typeOption) => (
                           <button
                             key={typeOption}
@@ -3622,8 +3622,8 @@ export default function DealEscrowAndLegal({
                             onClick={() => handleEntityTypeChange(typeOption)}
                             className={`py-1.5 px-2 rounded-lg text-xs font-semibold transition-all duration-150 disabled:cursor-not-allowed ${
                               entityType === typeOption
-                                ? 'bg-white text-zinc-900 shadow-2xs border border-zinc-200'
-                                : 'text-zinc-600 hover:text-zinc-900'
+                                ? 'bg-[#18181B] text-zinc-100 shadow-2xs border border-white/[0.08]'
+                                : 'text-zinc-400 hover:text-white'
                             }`}
                           >
                             {typeOption === 'INDIVIDUAL' ? 'PF (Individual)' : typeOption}
@@ -3635,7 +3635,7 @@ export default function DealEscrowAndLegal({
                     <div>
                       <label
                         htmlFor="fiscal-tax-id"
-                        className="block text-xs font-semibold text-zinc-700 mb-1.5"
+                        className="block text-xs font-semibold text-zinc-300 mb-1.5"
                       >
                         {entityType === 'INDIVIDUAL' ? 'CNP / Verified KYC ID' : 'CUI / VAT / Tax ID'}
                       </label>
@@ -3648,10 +3648,10 @@ export default function DealEscrowAndLegal({
                         placeholder={
                           entityType === 'INDIVIDUAL' ? 'e.g. KYC-RO-8821' : 'e.g. RO42981044'
                         }
-                        className={`w-full bg-white border rounded-xl px-3 py-2 text-sm font-mono text-zinc-900 focus:outline-none focus-visible:ring-2 disabled:bg-zinc-50 disabled:text-zinc-500 ${
+                        className={`w-full bg-[#121214] border rounded-xl px-3 py-2 text-sm font-mono text-zinc-100 focus:outline-none focus-visible:ring-2 disabled:bg-white/5 disabled:text-zinc-500 ${
                           taxValidation.valid
-                            ? 'border-zinc-200 focus:border-orange-600 focus-visible:ring-orange-600'
-                            : 'border-red-300 focus:border-red-600 focus-visible:ring-red-600'
+                            ? 'border-white/[0.08] focus:border-[#2563EB] focus-visible:ring-[#2563EB]'
+                            : 'border-rose-500/30 focus:border-red-600 focus-visible:ring-red-500'
                         }`}
                       />
                     </div>
@@ -3659,7 +3659,7 @@ export default function DealEscrowAndLegal({
                     <div>
                       <label
                         htmlFor="tax-regime-select"
-                        className="block text-xs font-semibold text-zinc-700 mb-1.5"
+                        className="block text-xs font-semibold text-zinc-300 mb-1.5"
                       >
                         Tax & Settlement Regime
                       </label>
@@ -3669,7 +3669,7 @@ export default function DealEscrowAndLegal({
                           disabled={isTrackCleared}
                           value={taxRegime}
                           onChange={(e) => setTaxRegime(e.target.value as TaxRegime)}
-                          className="w-full appearance-none bg-white border border-zinc-200 rounded-xl pl-3 pr-8 py-2 text-sm text-zinc-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-600 disabled:bg-zinc-50 disabled:text-zinc-500"
+                          className="w-full appearance-none [color-scheme:dark] bg-[#121214] border border-white/15 rounded-xl pl-3 pr-8 py-2 text-sm text-zinc-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] disabled:bg-white/5 disabled:text-zinc-500"
                         >
                           {allowedRegimes.map((regimeKey) => (
                             <option key={regimeKey} value={regimeKey}>
@@ -3683,21 +3683,21 @@ export default function DealEscrowAndLegal({
                   </div>
 
                   {!taxValidation.valid && taxValidation.error && (
-                    <div className="bg-red-50 border border-red-200 rounded-xl px-3.5 py-2.5 flex items-center gap-2 text-xs text-red-800">
-                      <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+                    <div className="bg-rose-500/10 border border-rose-500/20 rounded-xl px-3.5 py-2.5 flex items-center gap-2 text-xs text-rose-300">
+                      <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
                       <span>{taxValidation.error}</span>
                     </div>
                   )}
 
-                  <div className="bg-zinc-50 border border-zinc-200 rounded-xl p-3.5 flex items-start gap-2.5 text-xs text-zinc-600">
+                  <div className="bg-[#222226] border border-white/[0.08] rounded-xl p-3.5 flex items-start gap-2.5 text-xs text-zinc-400">
                     {entityType === 'INDIVIDUAL' ? (
                       <User className="w-4 h-4 text-zinc-500 shrink-0 mt-0.5" />
                     ) : (
-                      <Building2 className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
+                      <Building2 className="w-4 h-4 text-blue-400 shrink-0 mt-0.5" />
                     )}
                     <div className="space-y-1">
                       <div>
-                        <span className="font-bold text-zinc-900">
+                        <span className="font-bold text-zinc-100">
                           {TAX_REGIME_OPTIONS[taxRegime].label}:{' '}
                         </span>
                         <span>{TAX_REGIME_OPTIONS[taxRegime].note}</span>
@@ -3711,7 +3711,7 @@ export default function DealEscrowAndLegal({
                   <div>
                     <label
                       htmlFor="deal-scope-notes"
-                      className="block text-xs font-semibold text-zinc-700 mb-1.5"
+                      className="block text-xs font-semibold text-zinc-300 mb-1.5"
                     >
                       Commercial Licensing Scope (Included in PDF Clause 3.3)
                     </label>
@@ -3721,7 +3721,7 @@ export default function DealEscrowAndLegal({
                       disabled={isTrackCleared}
                       value={dealNotes}
                       onChange={(e) => setDealNotes(e.target.value)}
-                      className="w-full bg-white border border-zinc-200 rounded-xl px-3 py-2 text-xs text-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-600 disabled:bg-zinc-50 disabled:text-zinc-500"
+                      className="w-full bg-[#121214] border border-white/15 rounded-xl px-3 py-2 text-xs text-zinc-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] disabled:bg-white/5 disabled:text-zinc-500"
                     />
                   </div>
                 </div>
@@ -3730,10 +3730,10 @@ export default function DealEscrowAndLegal({
 
             {/* Right Column (1/3): Escrow Summary, Seal Deal Action & PDF / ZIP Exports */}
             <div className="space-y-4">
-              <div className="bg-white border border-zinc-200 rounded-2xl p-5 space-y-4 shadow-2xs sticky top-4">
+              <div className="bg-[#18181B] border border-white/[0.08] rounded-2xl p-5 space-y-4 shadow-2xs sticky top-4">
                 <div className="flex items-center justify-between">
-                  <h4 className="text-sm font-bold text-zinc-900">Escrow & Split Summary</h4>
-                  <span className="text-xs font-semibold text-orange-700 bg-orange-50 border border-orange-200 px-2.5 py-0.5 rounded-full">
+                  <h4 className="text-sm font-bold text-zinc-100">Escrow & Split Summary</h4>
+                  <span className="text-xs font-semibold text-blue-400 bg-[#2563EB]/10 border border-[#2563EB]/30 px-2.5 py-0.5 rounded-full">
                     {TAX_REGIME_OPTIONS[taxRegime].badge}
                   </span>
                 </div>
@@ -3742,50 +3742,50 @@ export default function DealEscrowAndLegal({
                   <span className="text-[11px] font-semibold text-zinc-500 uppercase tracking-wider">
                     Gross Deal Value
                   </span>
-                  <div className="text-3xl font-bold text-zinc-900 tracking-tight tabular-nums mt-0.5">
+                  <div className="text-3xl font-bold text-zinc-100 tracking-tight tabular-nums mt-0.5">
                     {formatEur(track.priceEur)}{' '}
                     <span className="text-sm font-normal text-zinc-500">EUR</span>
                   </div>
                 </div>
 
                 {/* Fee & Net Distributable Breakdown */}
-                <div className="space-y-2 pt-3 border-t border-zinc-200 text-sm tabular-nums">
-                  <div className="flex justify-between text-zinc-600">
+                <div className="space-y-2 pt-3 border-t border-white/[0.08] text-sm tabular-nums">
+                  <div className="flex justify-between text-zinc-400">
                     <span>Platform fee (6.0%)</span>
-                    <span className="font-mono text-zinc-900">−{formatEur(platformFeeEur)}</span>
+                    <span className="font-mono text-zinc-100">−{formatEur(platformFeeEur)}</span>
                   </div>
-                  <div className="flex justify-between font-semibold text-zinc-900">
+                  <div className="flex justify-between font-semibold text-zinc-100">
                     <span>Net escrow pool (94.0%)</span>
                     <span className="font-mono">{formatEur(netEscrowEur)}</span>
                   </div>
                 </div>
 
                 {/* Beneficiary Breakdown */}
-                <div className="bg-zinc-50 border border-zinc-200 rounded-xl p-3.5 space-y-2 text-xs tabular-nums">
+                <div className="bg-[#222226] border border-white/[0.08] rounded-xl p-3.5 space-y-2 text-xs tabular-nums">
                   <div className="text-zinc-500 font-semibold uppercase tracking-wider text-[10px]">
                     Beneficiary Payouts ({totalSplitPercent.toFixed(1)}%)
                   </div>
-                  <div className="flex justify-between text-zinc-700">
+                  <div className="flex justify-between text-zinc-300">
                     <span>Lead Creator ({creatorSplit.toFixed(1)}%)</span>
-                    <span className="font-mono font-bold text-zinc-900">
+                    <span className="font-mono font-bold text-zinc-100">
                       {formatEur(creatorPayoutEur)}
                     </span>
                   </div>
                   {withholdingTaxEur > 0 && (
-                    <div className="flex justify-between text-amber-800 pl-2 border-l-2 border-amber-400">
+                    <div className="flex justify-between text-amber-300 pl-2 border-l-2 border-amber-500/40">
                       <span>PF Withholding Tax (10.0%)</span>
                       <span className="font-mono">−{formatEur(withholdingTaxEur)}</span>
                     </div>
                   )}
-                  <div className="flex justify-between text-zinc-700">
+                  <div className="flex justify-between text-zinc-300">
                     <span>Co-Producer ({coProducerSplit.toFixed(1)}%)</span>
-                    <span className="font-mono font-bold text-zinc-900">
+                    <span className="font-mono font-bold text-zinc-100">
                       {formatEur(coProducerPayoutEur)}
                     </span>
                   </div>
-                  <div className="flex justify-between text-zinc-700">
+                  <div className="flex justify-between text-zinc-300">
                     <span>Label / Sync ({labelSplit.toFixed(1)}%)</span>
-                    <span className="font-mono font-bold text-zinc-900">
+                    <span className="font-mono font-bold text-zinc-100">
                       {formatEur(labelPayoutEur)}
                     </span>
                   </div>
@@ -3796,7 +3796,7 @@ export default function DealEscrowAndLegal({
                   className={`flex items-start gap-2.5 text-xs select-none pt-1 leading-relaxed ${
                     isBlockedByCompliance || isTrackCleared
                       ? 'text-zinc-400 cursor-not-allowed'
-                      : 'text-zinc-700 cursor-pointer'
+                      : 'text-zinc-300 cursor-pointer'
                   }`}
                 >
                   <input
@@ -3804,7 +3804,7 @@ export default function DealEscrowAndLegal({
                     checked={legalConsentChecked}
                     onChange={(e) => setLegalConsentChecked(e.target.checked)}
                     disabled={isBlockedByCompliance || isTrackCleared}
-                    className="mt-0.5 rounded border-zinc-300 text-orange-600 focus:ring-orange-600"
+                    className="mt-0.5 rounded border-white/15 bg-[#121214] accent-[#2563EB] [color-scheme:dark] focus:ring-[#2563EB]"
                   />
                   <span>
                     I confirm the <strong>EU AI Act</strong> &amp; anti-voice-cloning warranty and authorize locking funds in escrow for this deal.
@@ -3817,10 +3817,10 @@ export default function DealEscrowAndLegal({
                     type="button"
                     onClick={handleExecuteEscrow}
                     disabled={!canExecuteEscrow}
-                    className={`w-full inline-flex items-center justify-center gap-2 px-4 py-3 font-semibold text-sm rounded-xl transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-600 focus-visible:ring-offset-2 ${
+                    className={`w-full inline-flex items-center justify-center gap-2 px-4 py-3 font-semibold text-sm rounded-xl transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2 focus-visible:ring-offset-[#121214] ${
                       canExecuteEscrow
-                        ? 'bg-orange-600 hover:bg-orange-700 text-white cursor-pointer shadow-xs'
-                        : 'bg-zinc-100 text-zinc-400 border border-zinc-200 cursor-not-allowed'
+                        ? 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white cursor-pointer shadow-xs'
+                        : 'bg-white/5 text-zinc-400 border border-white/[0.08] cursor-not-allowed'
                     }`}
                   >
                     {isExecutingEscrow ? (
@@ -3846,17 +3846,17 @@ export default function DealEscrowAndLegal({
                     )}
                   </button>
                 ) : (
-                  <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 text-xs text-emerald-950 space-y-1">
+                  <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-xl p-3.5 text-xs text-emerald-200 space-y-1">
                     <div className="flex items-center gap-1.5 font-bold">
-                      <BadgeCheck className="w-4 h-4 text-emerald-600" />
+                      <BadgeCheck className="w-4 h-4 text-emerald-400" />
                       <span>Deal Sealed &amp; Rights Cleared</span>
                     </div>
                     {receipt && (
                       <>
-                        <p className="font-mono text-[11px] text-emerald-800 tabular-nums">
+                        <p className="font-mono text-[11px] text-emerald-300 tabular-nums">
                           TX: {receipt.transactionId}
                         </p>
-                        <p className="font-mono text-[11px] text-emerald-700 tabular-nums">
+                        <p className="font-mono text-[11px] text-emerald-400 tabular-nums">
                           Seal: {receipt.sealCertificateCode}
                         </p>
                       </>
@@ -3865,15 +3865,15 @@ export default function DealEscrowAndLegal({
                 )}
 
                 {/* Real Export Actions: Formal Legal PDF Contract & Sync Bundle ZIP */}
-                <div className="pt-3 border-t border-zinc-200 space-y-2">
+                <div className="pt-3 border-t border-white/[0.08] space-y-2">
                   <button
                     type="button"
                     onClick={handleDownloadPdf}
                     disabled={isBlockedByCompliance}
-                    className={`w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-semibold rounded-xl border transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-600 ${
+                    className={`w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-semibold rounded-xl border transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
                       isBlockedByCompliance
-                        ? 'bg-zinc-50 text-zinc-400 border-zinc-200 cursor-not-allowed'
-                        : 'bg-zinc-900 hover:bg-zinc-800 text-white border-zinc-900 cursor-pointer'
+                        ? 'bg-[#222226] text-zinc-400 border-white/[0.08] cursor-not-allowed'
+                        : 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white border-[#2563EB] cursor-pointer'
                     }`}
                   >
                     <FileText className="w-4 h-4 text-amber-400" />
@@ -3888,13 +3888,13 @@ export default function DealEscrowAndLegal({
                     type="button"
                     onClick={handleDownloadSyncZip}
                     disabled={isBlockedByCompliance || isBuildingZip}
-                    className={`w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-semibold rounded-xl border transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-600 ${
+                    className={`w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-semibold rounded-xl border transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
                       isBlockedByCompliance
-                        ? 'bg-zinc-50 text-zinc-400 border-zinc-200 cursor-not-allowed'
-                        : 'bg-white hover:bg-zinc-50 text-zinc-900 border-zinc-200 cursor-pointer'
+                        ? 'bg-[#222226] text-zinc-400 border-white/[0.08] cursor-not-allowed'
+                        : 'bg-[#18181B] hover:bg-white/5 text-zinc-100 border-white/[0.08] cursor-pointer'
                     }`}
                   >
-                    <Archive className="w-4 h-4 text-orange-600" />
+                    <Archive className="w-4 h-4 text-blue-400" />
                     <span>
                       {isBuildingZip
                         ? 'Generating Sync ZIP...'
@@ -3903,7 +3903,7 @@ export default function DealEscrowAndLegal({
                   </button>
 
                   {lastExportNotice && (
-                    <p className="text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                    <p className="text-[11px] font-medium text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 rounded-lg px-3 py-2">
                       {lastExportNotice}
                     </p>
                   )}
@@ -3914,11 +3914,11 @@ export default function DealEscrowAndLegal({
 
           {/* Session Sealed Deals Ledger (Audit Trail) */}
           {clearedHistoryList.length > 0 && (
-            <div className="bg-white border border-zinc-200 rounded-2xl overflow-hidden shadow-2xs">
-              <div className="p-4 border-b border-zinc-200 bg-zinc-50/70 flex items-center justify-between">
+            <div className="bg-[#18181B] border border-white/[0.08] rounded-2xl overflow-hidden shadow-2xs">
+              <div className="p-4 border-b border-white/[0.08] bg-white/[0.03] flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <History className="w-4 h-4 text-orange-600" />
-                  <h3 className="text-sm font-bold text-zinc-900">
+                  <History className="w-4 h-4 text-blue-400" />
+                  <h3 className="text-sm font-bold text-zinc-100">
                     Sealed Escrow Transactions Ledger ({clearedHistoryList.length})
                   </h3>
                 </div>
@@ -3927,7 +3927,7 @@ export default function DealEscrowAndLegal({
 
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs tabular-nums">
-                  <thead className="bg-zinc-50 border-b border-zinc-200 text-zinc-500 uppercase tracking-wider">
+                  <thead className="bg-[#222226] border-b border-white/[0.08] text-zinc-500 uppercase tracking-wider">
                     <tr>
                       <th className="py-2.5 px-4 font-semibold">Escrow TX</th>
                       <th className="py-2.5 px-4 font-semibold">Seal Cert</th>
@@ -3938,26 +3938,26 @@ export default function DealEscrowAndLegal({
                       <th className="py-2.5 px-4 font-semibold text-right">Sealed At</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-zinc-100">
+                  <tbody className="divide-y divide-white/[0.06]">
                     {clearedHistoryList.map((item) => (
-                      <tr key={item.transactionId} className="hover:bg-zinc-50/70">
-                        <td className="py-3 px-4 font-mono font-semibold text-orange-700">
+                      <tr key={item.transactionId} className="hover:bg-white/5">
+                        <td className="py-3 px-4 font-mono font-semibold text-blue-400">
                           {item.transactionId}
                         </td>
-                        <td className="py-3 px-4 font-mono text-zinc-700">
+                        <td className="py-3 px-4 font-mono text-zinc-300">
                           {item.sealCertificateCode}
                         </td>
-                        <td className="py-3 px-4 font-semibold text-zinc-900">
+                        <td className="py-3 px-4 font-semibold text-zinc-100">
                           {item.trackTitle}
                         </td>
-                        <td className="py-3 px-4 text-zinc-600">
+                        <td className="py-3 px-4 text-zinc-400">
                           {item.entityType} • {item.taxId} ({TAX_REGIME_OPTIONS[item.taxRegime].badge})
                         </td>
-                        <td className="py-3 px-4 font-mono text-zinc-700">
+                        <td className="py-3 px-4 font-mono text-zinc-300">
                           {item.creatorSplit.toFixed(1)}% / {item.coProducerSplit.toFixed(1)}% /{' '}
                           {item.labelSplit.toFixed(1)}%
                         </td>
-                        <td className="py-3 px-4 font-mono font-bold text-zinc-900 text-right">
+                        <td className="py-3 px-4 font-mono font-bold text-zinc-100 text-right">
                           {formatEur(item.netEur)}
                         </td>
                         <td className="py-3 px-4 text-zinc-500 text-right">
