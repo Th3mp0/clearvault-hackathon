@@ -296,6 +296,7 @@ const KEYS = {
   packages: 'cv_upload_packages',
   forensics: 'cv_forensics',
   audit: 'cv_forensic_audit',
+  lyricsWeights: 'cv_lyrics_weights', // written by utils/lyricsSimilarity; listed so reset and version bumps clear it
 } as const;
 
 // Bump when the saved shape or the seed scenario changes: older saves are dropped instead of half-loading.
@@ -636,7 +637,11 @@ export default function App() {
     if (next) setAccounts((list) => [next, ...list.filter((a) => !sameAccount(a, next) && !(previous && sameAccount(a, previous)))]);
   };
   const resetData = () => {
-    Object.values(KEYS).forEach((k) => localStorage.removeItem(k));
+    try {
+      Object.values(KEYS).forEach((k) => localStorage.removeItem(k));
+    } catch {
+      // Storage blocked: the in-memory reset below still applies.
+    }
     setCastings(SEED_CASTINGS);
     setSubmissions(SEED);
     setActiveId(SEED[0].id);

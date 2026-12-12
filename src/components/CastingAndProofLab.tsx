@@ -12,12 +12,14 @@ import type {
     Verdict,
 } from './ProofLab/interfaces';
 import { scanMetadata } from './ProofLab/metadatescan';
+import { formatCatalogSummary, scanCatalog, type CatalogScanOutcome } from './ProofLab/catalogscan';
 import { simulateAiDetection } from './ProofLab/aisimulation';
 import { decide } from './ProofLab/decision';
 import { certificateToJson, issueCertificate } from './ProofLab/certificate';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useLang } from '../i18n';
-import { NO_LYRICS, NO_LYRICS_REPORT, isInstrumental } from '../utils/lyricsSimilarity';
+import { NO_LYRICS, NO_LYRICS_REPORT } from '../utils/lyricsSimilarity';
+import { analyzeVocalPresence, type VocalPresence } from '../utils/vocalPresence';
 import type { PitchSubmission } from '../types';
 
 export async function verifyAudioAndComputeProof(
@@ -27,6 +29,7 @@ export async function verifyAudioAndComputeProof(
     const {
         originalMp3File, masteredFile, stemFiles, dawName, dawProjectFile,
         kycAccepted, kycAcceptedAt, simulateAiClone = false, reviewDecision = null,
+        catalogScanConsent, simulateCatalogMatch = false, onCatalogProgress,
     } = input;
     const evidenceGaps: EvidenceGap[] = [];
     // Hash-urile, timestamp-ul și certificatul cer Web Crypto, disponibil doar pe HTTPS sau localhost.
@@ -57,13 +60,18 @@ export async function verifyAudioAndComputeProof(
 
     // 3. Null test, proiect DAW și scan de metadate, în paralel
     onStep(2);
-    const [nullTest, dawProject, metadata] = await Promise.all([
+    const [nullTest, dawProject, metadata, catalog] = await Promise.all([
         runStemNullTest(stemFiles, [
             { label: 'original', file: originalMp3File },
             { label: 'master', file: masteredFile },
         ]),
         dawProjectFile ? analyzeDawProject(dawProjectFile) : Promise.resolve(null),
         scanMetadata([originalMp3File, masteredFile, ...stemFiles]),
+        // Scanul extern e opțional: orice eșec devine 'unavailable' și nu oprește restul verificării.
+        scanCatalog({
+            master: masteredFile, stems: stemFiles,
+            consent: catalogScanConsent, simulateMatch: simulateCatalogMatch, onProgress: onCatalogProgress,
+        }).catch((e): CatalogScanOutcome => ({ state: 'unavailable', message: e instanceof Error ? e.message : String(e), errors: [] })),
     ]);
 
     if (nullTest.verdict === 'fail') evidenceGaps.push('NULL_TEST_FAILED');
@@ -98,7 +106,7 @@ export async function verifyAudioAndComputeProof(
     onStep(4);
     const filenames = `${originalMp3File.name} ${masteredFile.name}`.toLowerCase();
     const aiDetection = simulateAiDetection(masteredSha256Hash, filenames, fpMastered.durationSec, simulateAiClone);
-    const decision = decide({ ai: aiDetection, metadata, nullTest, dawProject, evidenceGaps, review: reviewDecision });
+    const decision = decide({ ai: aiDetection, metadata, nullTest, dawProject, evidenceGaps, review: reviewDecision, catalog });
 
     // 6. Certificat semnat, ultimul pas
     onStep(5);
@@ -121,6 +129,7 @@ export async function verifyAudioAndComputeProof(
         timestamp,
         decision,
         evidenceGaps,
+        catalog,
     });
 
     return {
@@ -135,6 +144,7 @@ export async function verifyAudioAndComputeProof(
         aiDetection,
         decision,
         certificate,
+        catalog,
         isAiQuarantined: decision.verdict === 'quarantined',
         // „C2PA” doar dacă există un manifest; semnătura lui tot nu e validată criptografic (vezi metadatescan).
         c2paVerified: decision.verdict === 'verified' && metadata.files.some((f) => f.c2paManifestPresent),
@@ -245,8 +255,8 @@ const escapeHtml = (v: string) => v.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '
 export default function CastingAndProofLab({ reviewer, track, defaultDaw = '', onResult, onSendToEscrow }: Props) {
     const trackTitle = track?.title;
     const { t, lang } = useLang();
-    // Which one-click demo filled the form: the human demo is Night Drive, an instrumental (no lyrics to check).
-    const [demoKind, setDemoKind] = useState<keyof typeof DEMOS | null>(null);
+    // DSP vocal-presence verdict on the uploaded master (or its Vocals stem): decides the "no lyrics" report row.
+    const [vocals, setVocals] = useState<VocalPresence | null>(null);
     const formRef = useRef<HTMLFormElement>(null);
     const runId = useRef(0);
     const [kycAt, setKycAt] = useState<string | null>(null);
@@ -271,6 +281,7 @@ export default function CastingAndProofLab({ reviewer, track, defaultDaw = '', o
         setStep(-1);
         setResult(null);
         setCertUrl(null);
+        setVocals(null);
     };
 
     async function run(reviewDecision: ReviewDecision | null = null, kyc = kycAt) {
@@ -292,23 +303,28 @@ export default function CastingAndProofLab({ reviewer, track, defaultDaw = '', o
         setStep(0);
         setError(null);
         try {
+            const stemFiles = fd.getAll('stems').filter((f): f is File => f instanceof File && f.size > 0);
+            const vocalsPromise = analyzeVocalPresence(masteredFile, stemFiles.find((f) => /voc|vox|sing/i.test(f.name))).catch(() => null);
             const res = await verifyAudioAndComputeProof(
                 {
                     originalMp3File,
                     masteredFile,
                     stems: [],
-                    stemFiles: fd.getAll('stems').filter((f): f is File => f instanceof File && f.size > 0),
+                    stemFiles,
                     dawName: String(fd.get('dawName') ?? ''),
                     dawProjectFile: file('daw'),
                     kycAccepted: kyc !== null,
                     kycAcceptedAt: kyc,
                     simulateAiClone: fd.get('simulateAi') === 'on',
+                    catalogScanConsent: fd.get('catalogConsent') === 'on',
                     reviewDecision,
                 },
                 (i) => id === runId.current && setStep(i),
             );
+            const vox = await vocalsPromise;
             if (id !== runId.current) return;
             setResult(res);
+            setVocals(vox);
             setCertUrl(URL.createObjectURL(new Blob([certificateToJson(res.certificate)], { type: 'application/json' })));
             onResult?.(res);
         } catch (e) {
@@ -326,7 +342,6 @@ export default function CastingAndProofLab({ reviewer, track, defaultDaw = '', o
         if (!form) return;
         const d = DEMOS[kind];
         reset();
-        setDemoKind(kind);
         setBusy(true);
         try {
             const [original, master, daw, ...stems] = await Promise.all([
@@ -359,13 +374,13 @@ export default function CastingAndProofLab({ reviewer, track, defaultDaw = '', o
         !!reviewer &&
         result?.verdict === 'needs_review' &&
         reasons.filter((r) => r.severity === 'review').every((r) => r.overridable);
-    const instrumental = demoKind ? demoKind === 'human' : isInstrumental(track?.audioUrl);
+    const instrumental = vocals?.verdict === 'NO_VOCALS';
     const lyricsRow: [string, string][] = instrumental ? [[lang === 'ro' ? 'Versuri' : 'Lyrics', NO_LYRICS_REPORT[lang]]] : [];
     const verdictLabel = { verified: t.plVerified, needs_review: t.plReview, quarantined: t.plQuarantined };
 
     return (
         <div className="cv-fade grid gap-6 p-6 text-zinc-100 lg:grid-cols-[minmax(0,380px)_minmax(0,1fr)]">
-            <form ref={formRef} onSubmit={onSubmit} onChange={() => { reset(); setDemoKind(null); }} className={`${CARD} space-y-4 self-start`}>
+            <form ref={formRef} onSubmit={onSubmit} onChange={reset} className={`${CARD} space-y-4 self-start`}>
                 <div>
                     <h2 className="text-base font-semibold">{t.plTitle}</h2>
                     <p className="mt-1 text-xs text-zinc-400">{t.plSub}</p>
@@ -417,6 +432,10 @@ export default function CastingAndProofLab({ reviewer, track, defaultDaw = '', o
                 <label className="flex items-center gap-2 text-sm text-zinc-300">
                     <input name="simulateAi" type="checkbox" className="accent-[#2563EB]" />
                     {t.plSimAi}
+                </label>
+                <label className="flex items-start gap-2 text-sm text-zinc-300">
+                    <input name="catalogConsent" type="checkbox" className="mt-0.5 accent-[#2563EB]" />
+                    {t.plCatalogConsent}
                 </label>
                 {error && (
                     <p role="alert" className="rounded-xl border border-red-400/30 bg-red-400/10 px-3 py-2 text-sm text-red-300">
@@ -500,6 +519,7 @@ export default function CastingAndProofLab({ reviewer, track, defaultDaw = '', o
                                 [t.plDawProject, result.dawProject?.details ?? t.plMissingVal],
                                 [t.plMetadata, result.metadata?.verdict ?? '—'],
                                 [t.plTimestamp, result.timestamp ? short(result.timestamp.entryDigest) : t.plNoKyc],
+                                [t.plCatalogRow, formatCatalogSummary(result.catalog)],
                                 ...lyricsRow,
                             ].map(([k, v]) => (
                                 <div key={k} className="min-w-0">

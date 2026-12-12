@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { analyzeStem, chromaMatch, fft, frameFeatures, nullResidualDb, prepareReference, type StemKind } from '../src/utils/sampleForensicsEngine.ts';
 import { DEMO_LYRICS, LYRICS_REFERENCES, compareLyrics, cosineTf, jaccard, shingles } from '../src/utils/lyricsSimilarity.ts';
+import { classifyVocals } from '../src/utils/vocalPresence.ts';
 
 const A = new URL('../public/audio/', import.meta.url);
 // 16-bit PCM mono WAV at 22.05 kHz, as written by generate-demo-audio.mjs.
@@ -71,3 +72,23 @@ assert.equal(nd.lines.filter((l) => l.score === 1).length, 3, 'three chorus line
 assert.ok(nd.lines[0].score < 0.5 && nd.lines[0].stanza === 1 && nd.lines[2].stanza === 2);
 console.log(`lyrics: Night Drive vs ${nd.reference?.id} containment ${(nd.containment * 100).toFixed(0)}%  jaccard ${(nd.jaccard * 100).toFixed(0)}%  cosine ${(nd.cosine * 100).toFixed(0)}%`);
 console.log('forensics self-check passed');
+
+// Vocal presence (Tool 2 gate), on 16 kHz synthetic signals: a sung line = voice-range pitch with vibrato
+// and a 4 Hz syllable envelope; a synth note = steady pitch; silence and a -50 dBFS "stem" are empty.
+const VSR = 16000;
+const sig = (sec: number, fn: (t: number) => number) => Float32Array.from({ length: VSR * sec }, (_, i) => fn(i / VSR));
+const sung = (gain: number) => {
+  let ph = 0;
+  return sig(6, (t) => {
+    ph += (220 * 2 ** ((25 * Math.sin(2 * Math.PI * 5.5 * t)) / 1200)) / VSR;
+    const syl = Math.max(0, Math.sin(2 * Math.PI * 2 * t)) ** 0.5; // 4 syllables per second
+    return gain * syl * [1, 0.6, 0.4, 0.25].reduce((s, a, h) => s + a * Math.sin(2 * Math.PI * (h + 1) * ph), 0);
+  });
+};
+assert.equal(classifyVocals(sung(0.2), false).verdict, 'VOCALS', 'sung line on the master');
+assert.equal(classifyVocals(sung(0.2), true).verdict, 'VOCALS', 'sung line on a Vocals stem');
+assert.equal(classifyVocals(sung(0.2 * 10 ** (-30 / 20)), true).verdict, 'NO_VOCALS', 'Vocals stem under -42 dBFS');
+assert.equal(classifyVocals(sig(6, (t) => 0.3 * Math.sin(2 * Math.PI * 330 * t)), false).verdict, 'NO_VOCALS', 'continuous tone');
+assert.equal(classifyVocals(sig(6, (t) => 0.3 * Math.sin(2 * Math.PI * 330 * t) * (t % 0.5 < 0.4 ? 1 : 0)), false).verdict, 'NO_VOCALS', 'gated synth note: modulated but pitch-steady');
+assert.equal(classifyVocals(new Float32Array(VSR * 6), true).verdict, 'NO_VOCALS', 'silent stem');
+console.log('vocal presence: sung VOCALS, tone/synth/silence/quiet stem NO_VOCALS');

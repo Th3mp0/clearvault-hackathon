@@ -1,13 +1,15 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Radar, Search, ShieldCheck } from 'lucide-react';
 import type { PitchSubmission } from '../types';
 import { useLang } from '../i18n';
 import SampleForensicsPanel, { useForensicStrings, type AuditEntry, type ForensicRecord } from './SampleForensicsPanel';
 import { stemFilesFor } from './AudioEngineAndTracer';
 import { AI_DETECTOR, CLOUD_ADAPTERS, KNOWN_LICENSORS, LOCAL_REFERENCES } from '../services/externalRecognitionAdapter';
-import { DEMO_LYRICS, LYRICS_REFERENCES, NO_LYRICS, compareLyrics, isInstrumental, loadWeights, saveWeights, updateWeights, type LyricsResult } from '../utils/lyricsSimilarity';
+import { LYRICS_REFERENCES, NO_LYRICS, compareLyrics, loadWeights, saveWeights, updateWeights, type LyricsResult } from '../utils/lyricsSimilarity';
 import { osintLookup, type OsintReport } from '../services/lyricsOsint';
 import { SHOWCASE_ID, SHOWCASE_LYRICS } from '../utils/showcaseCase';
+import { analyzeVocalPresence, type VocalPresence } from '../utils/vocalPresence';
+import { formatCatalogSummary, scanCatalog, type CatalogScanOutcome } from './ProofLab/catalogscan';
 import type { StemKind } from '../utils/sampleForensicsEngine';
 
 const KINDS: StemKind[] = ['Drums', 'Bass', 'Vocals', 'Synth'];
@@ -46,7 +48,7 @@ const L = {
     empty: 'Lipește un text pentru verificare.',
     apiOff: 'External API: Neconfigurat',
     apiOn: 'External API: Configurat',
-    envHint: 'Setează VITE_AI_DETECTOR_URL (și/sau VITE_AUDD_API_TOKEN, VITE_ACRCLOUD_*) în .env, apoi repornește serverul Vite.',
+    envHint: 'Setează VITE_AI_DETECTOR_URL (și/sau VITE_AUDD_API_TOKEN) în .env, apoi repornește serverul Vite. ACRCloud rulează prin clearvault-backend.',
     lookup: 'Caută surse online',
     simulate: 'Simulate Web Source Lookup',
     demo: 'MOD DEMO · rezultate simulate din scanările locale, nu de pe internet',
@@ -63,6 +65,13 @@ const L = {
     osintOn: (ms: number) => `lyrics.ovh (API public): online · ${ms} ms`,
     osintOff: 'lyrics.ovh indisponibil: fallback pe corpusul local + link-uri OSINT',
     phrase: 'frază exactă',
+    vocalBusy: 'Analiză DSP a vocii…',
+    vocalInfo: (src: string, db: string, p: string) => `DSP voce: ${src === 'vocals_stem' ? 'stem Vocals' : 'Master (300–3400 Hz)'} · RMS ${db} dBFS · ${p} ferestre cu voce`,
+    vocalError: 'Analiza DSP a vocii a eșuat (audio nedecodabil).',
+    manual: 'Dacă piesa are totuși versuri, introdu-le manual mai jos.',
+    direct: 'Sau încarcă direct un fișier audio',
+    sends: (n: number) => `Se trimit: Master + ${n} stems`,
+    scanCat: 'Scanează în ACRCloud',
   },
   en: {
     sub: 'All 3 detection tools on one track: audio samples, lyrics and online sources.',
@@ -87,7 +96,7 @@ const L = {
     empty: 'Paste a text to check.',
     apiOff: 'External API: Not configured',
     apiOn: 'External API: Configured',
-    envHint: 'Set VITE_AI_DETECTOR_URL (and/or VITE_AUDD_API_TOKEN, VITE_ACRCLOUD_*) in .env, then restart the Vite server.',
+    envHint: 'Set VITE_AI_DETECTOR_URL (and/or VITE_AUDD_API_TOKEN) in .env, then restart the Vite server. ACRCloud runs through clearvault-backend.',
     lookup: 'Search online sources',
     simulate: 'Simulate Web Source Lookup',
     demo: 'DEMO MODE · results simulated from the local scans, not from the internet',
@@ -104,6 +113,13 @@ const L = {
     osintOn: (ms: number) => `lyrics.ovh (public API): online · ${ms} ms`,
     osintOff: 'lyrics.ovh unavailable: falling back to the local corpus + OSINT links',
     phrase: 'exact phrase',
+    vocalBusy: 'DSP vocal analysis…',
+    vocalInfo: (src: string, db: string, p: string) => `Vocal DSP: ${src === 'vocals_stem' ? 'Vocals stem' : 'Master (300–3400 Hz)'} · RMS ${db} dBFS · ${p} windows with voice`,
+    vocalError: 'The vocal DSP analysis failed (audio could not be decoded).',
+    manual: 'If the track does have lyrics, enter them manually below.',
+    direct: 'Or upload an audio file directly',
+    sends: (n: number) => `Sending: Master + ${n} stems`,
+    scanCat: 'Scan in ACRCloud',
   },
 };
 
@@ -163,12 +179,35 @@ export default function PlagiarismForensicsLab({
   onDecide?: (action: 'approve' | 'hold', reason: string) => void;
   onSendToEscrow: () => void;
 }) {
-  const { lang } = useLang();
+  const { lang, t: tt } = useLang();
   const t = L[lang];
   const fs = useForensicStrings();
   const [runSignal, setRunSignal] = useState(0);
   const [stem, setStem] = useState<StemKind | null>(null);
-  const [text, setText] = useState(() => (track && !isInstrumental(track.audioUrl) ? (DEMO_LYRICS[track.id] ?? (track.id === SHOWCASE_ID ? SHOWCASE_LYRICS : '')) : ''));
+  // Lyrics come only from the user (or the showcase's real, published lyrics once a voice is detected): never from titles or fixtures.
+  const [text, setText] = useState('');
+  const audioUrl = track?.audioUrl;
+  const stemUrls = stemFilesFor(audioUrl);
+  const [vocals, setVocals] = useState<VocalPresence | 'busy' | 'error' | null>(audioUrl ? 'busy' : null);
+  const [catalog, setCatalog] = useState<CatalogScanOutcome | 'busy' | null>(null);
+  const [consent, setConsent] = useState(false);
+  const [direct, setDirect] = useState<File | null>(null);
+  const showcase = track?.id === SHOWCASE_ID;
+  useEffect(() => {
+    if (!audioUrl) return;
+    let live = true;
+    analyzeVocalPresence(audioUrl, stemUrls?.Vocals).then(
+      (v) => {
+        if (!live) return;
+        setVocals(v);
+        if (v.verdict === 'VOCALS' && showcase) setText((cur) => cur || SHOWCASE_LYRICS);
+      },
+      () => live && setVocals('error'),
+    );
+    return () => {
+      live = false;
+    };
+  }, [audioUrl, stemUrls?.Vocals, showcase]);
   const [lyrics, setLyrics] = useState<LyricsResult | null>(null);
   const [weights, setWeights] = useState(loadWeights);
   const [osint, setOsint] = useState<OsintReport | 'busy' | null>(null);
@@ -178,7 +217,8 @@ export default function PlagiarismForensicsLab({
   if (!track) return null;
   // An artist's selected track may be outside their own list (opened from a label's catalogue): keep it selectable.
   const options = tracks.some((s) => s.id === track.id) ? tracks : [track, ...tracks];
-  const instrumental = isInstrumental(track.audioUrl);
+  // No voice in the audio and nothing typed by hand: there are no lyrics, so nothing is compared.
+  const noLyrics = typeof vocals === 'object' && vocals?.verdict === 'NO_VOCALS' && !text.trim();
   const checkLyrics = (w = weights) => setLyrics(text.trim() ? compareLyrics(text, LYRICS_REFERENCES, w) : null);
   // A&R decision on the lyric verdict = one calibration step of the blend weights (see updateWeights).
   const decideLyrics = (confirmed: boolean) => {
@@ -188,7 +228,9 @@ export default function PlagiarismForensicsLab({
     saveWeights(next);
     checkLyrics(next);
   };
+  // Lyric-site lookups need lyrics: an instrumental (or an empty box) must not come back with lyrics.ovh "matches".
   const runOsint = async () => {
+    if (!text.trim()) return;
     setOsint('busy');
     setOsint(await osintLookup({ text, artist: track.creatorName, title: track.title }));
   };
@@ -200,15 +242,42 @@ export default function PlagiarismForensicsLab({
       setLookup({ mode: 'live', state: 'error', rows: [] });
     }
   };
+  // The artist's own files go to the backend scan: the uploaded master plus its 4 slot stems, or one file dropped here.
+  const asFile = async (url: string, name: string) => new File([await (await fetch(url)).blob()], name);
+  const runCatalog = async () => {
+    setCatalog('busy');
+    try {
+      const master = direct ?? (track.audioUrl ? await asFile(track.audioUrl, track.audioUrl.split('/').pop() || 'master.wav') : null);
+      if (!master) throw new Error(fs.none);
+      const stems = direct ? [] : await Promise.all(Object.entries(stemUrls ?? {}).map(([kind, url]) => asFile(url, kind)));
+      setCatalog(await scanCatalog({ master, stems, consent }));
+    } catch (e) {
+      setCatalog({ state: 'unavailable', message: e instanceof Error ? e.message : String(e), errors: [] });
+    }
+  };
   const runAll = () => {
     setRunSignal((n) => n + 1);
-    if (!instrumental) {
+    if (text.trim()) {
       checkLyrics();
       void runOsint();
     }
     if (EXTERNAL) void runLookup();
     else setLookup({ mode: 'demo', state: 'done', rows: [] });
+    if (consent) void runCatalog();
   };
+  const catalogRows: WebSource[] =
+    catalog && catalog !== 'busy' && 'result' in catalog
+      ? catalog.result.matches.map((m) => {
+          const name = [m.referenceTitle, m.referenceArtist].filter(Boolean).join(' — ') || m.referenceId;
+          return {
+            url: search(name),
+            title: `${name} (ACRCloud${m.isSimulation ? ' · MOCK' : ''})`,
+            section: m.segments.map((s) => `${mmss(s.uploadStartSec)} – ${mmss(s.uploadEndSec)}${s.stem ? ` · ${s.stem}` : ''}`).join(', ') || (m.matchedStem ?? '—'),
+            score: m.confidence,
+            kind: 'Audio Match' as const,
+          };
+        })
+      : [];
   const osintRows: WebSource[] =
     osint && osint !== 'busy'
       ? [
@@ -216,7 +285,7 @@ export default function PlagiarismForensicsLab({
           ...osint.dorks.map((d) => ({ url: d.url, title: d.site === 'web' ? 'Web' : d.site, section: t.phrase, score: null, kind: 'OSINT' as const })),
         ]
       : [];
-  const rows = [...(lookup?.mode === 'demo' ? demoRows : (lookup?.rows ?? [])), ...osintRows];
+  const rows = [...catalogRows, ...(lookup?.mode === 'demo' ? demoRows : (lookup?.rows ?? [])), ...osintRows];
   const cert = record?.cert;
   const stems = (record?.stems ?? []).filter((s) => !stem || s.kind === stem);
   const tone = (v: number) => (v >= 0.5 ? 'border-rose-500/40 bg-rose-500/10 text-rose-200' : v >= 0.25 ? 'border-amber-500/40 bg-amber-500/10 text-amber-200' : 'border-transparent text-zinc-300');
@@ -305,12 +374,15 @@ export default function PlagiarismForensicsLab({
       <section aria-label={t.t2} className={CARD}>
         <h3 className="text-sm font-semibold text-white">{t.t2}</h3>
         <p className="mt-0.5 text-[11px] text-zinc-500">{t.base(LYRICS_REFERENCES.length)} · Smith-Waterman · content-word TF cosine · phonetic cadence · AI stylometry (σ/μ)</p>
-        {instrumental ? (
-          <p role="status" className="mt-3 rounded-xl border border-white/[0.08] bg-[#121214] px-3 py-2 text-sm text-zinc-200">
-            {NO_LYRICS[lang]}
-          </p>
-        ) : (
-        <>
+        <p role="status" className="mt-2 text-[11px] text-zinc-400 tabular-nums">
+          {vocals === 'busy' ? t.vocalBusy : vocals === 'error' ? t.vocalError : vocals ? t.vocalInfo(vocals.source, vocals.rmsDb.toFixed(1), pct(vocals.vocalRatio)) : null}
+        </p>
+        {noLyrics && (
+          <div role="status" className="mt-3 rounded-xl border border-white/[0.08] bg-[#121214] px-3 py-2">
+            <p className="text-sm text-zinc-200">{NO_LYRICS[lang]}</p>
+            <p className="mt-0.5 text-[11px] text-zinc-500">{t.manual}</p>
+          </div>
+        )}
         <label className="mt-3 block text-[11px] text-zinc-400">
           {t.lyrics}
           <textarea
@@ -323,7 +395,7 @@ export default function PlagiarismForensicsLab({
         <button type="button" onClick={() => checkLyrics()} disabled={!text.trim()} className={`mt-3 ${BTN}`}>
           {t.check}
         </button>
-        {!text.trim() && <p className="mt-2 text-xs text-zinc-500">{t.empty}</p>}
+        {!text.trim() && !noLyrics && <p className="mt-2 text-xs text-zinc-500">{t.empty}</p>}
         {lyrics && (
           <div className="mt-4 space-y-3">
             <div className="flex flex-wrap gap-2 text-xs tabular-nums">
@@ -375,8 +447,6 @@ export default function PlagiarismForensicsLab({
             </ol>
           </div>
         )}
-        </>
-        )}
       </section>
 
       <section aria-label={t.t3} className={CARD}>
@@ -398,10 +468,31 @@ export default function PlagiarismForensicsLab({
             </button>
           )}
         </div>
+        <div className="mt-3 space-y-2 rounded-xl border border-white/[0.08] bg-[#121214] p-3">
+          <p className="text-xs font-semibold text-white">{tt.plCatalogRow}</p>
+          <label className="flex items-start gap-2 text-xs text-zinc-300">
+            <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} className="mt-0.5 accent-[#2563EB]" />
+            {tt.plCatalogConsent}
+          </label>
+          <label className="block text-[11px] text-zinc-400">
+            {t.direct}
+            <input
+              type="file"
+              accept="audio/*"
+              onChange={(e) => setDirect(e.target.files?.[0] ?? null)}
+              className="mt-1 block w-full text-xs text-zinc-300 file:mr-3 file:rounded-full file:border file:border-white/15 file:bg-transparent file:px-3 file:py-1 file:text-xs file:text-zinc-200"
+            />
+          </label>
+          <p className="text-[11px] text-zinc-500 tabular-nums">{direct ? direct.name : t.sends(Object.keys(stemUrls ?? {}).length)}</p>
+          <button type="button" onClick={() => void runCatalog()} disabled={catalog === 'busy' || (!direct && !track.audioUrl)} className={`inline-flex items-center gap-1.5 ${BTN}`}>
+            <Search className="size-3.5" /> {catalog === 'busy' ? t.busy : t.scanCat}
+          </button>
+          {catalog && catalog !== 'busy' && <p role="status" className="text-xs text-zinc-300 tabular-nums">{formatCatalogSummary(catalog)}</p>}
+        </div>
         {lookup?.mode === 'demo' && <p className="mt-3 rounded-full border border-amber-500/25 bg-amber-500/10 px-3 py-1 text-[11px] text-amber-200">{t.demo}</p>}
         {lookup?.state === 'error' && <p className="mt-3 text-xs text-rose-300">{t.failed}</p>}
         {osint && <p className="mt-2 text-[11px] text-zinc-400 tabular-nums">{osint === 'busy' ? t.busy : osint.status === 'online' ? t.osintOn(osint.ms) : t.osintOff}</p>}
-        {lookup?.state === 'done' &&
+        {(lookup?.state === 'done' || catalogRows.length > 0) &&
           (rows.length === 0 ? (
             <p className="mt-3 text-xs text-zinc-500">{t.noSources}</p>
           ) : (

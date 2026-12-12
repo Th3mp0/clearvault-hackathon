@@ -43,7 +43,7 @@ export const LOCAL_REFERENCES: ReferenceSource[] = [
 export type CloudMatch = { provider: string; title: string; artist: string; offsetSec: number | null; score: number | null };
 
 export interface RecognitionAdapter {
-  id: 'acrcloud' | 'audd' | 'pex';
+  id: 'audd' | 'pex';
   label: string;
   configured: boolean;
   /** Identifies a short snippet (≤ 15 s works for every provider). */
@@ -72,41 +72,6 @@ const audd: RecognitionAdapter = {
   },
 };
 
-// ACRCloud identify v1: HMAC-SHA1 signature over the request line (https://docs.acrcloud.com/).
-// shortcut: the access secret ships to the browser here; production must sign on a server-side proxy.
-const acrcloud: RecognitionAdapter = {
-  id: 'acrcloud',
-  label: 'ACRCloud',
-  configured: !!(env.VITE_ACRCLOUD_HOST && env.VITE_ACRCLOUD_ACCESS_KEY && env.VITE_ACRCLOUD_ACCESS_SECRET),
-  async recognize(snippet) {
-    const key = env.VITE_ACRCLOUD_ACCESS_KEY ?? '';
-    const timestamp = String(Math.floor(Date.now() / 1000));
-    const toSign = ['POST', '/v1/identify', key, 'audio', '1', timestamp].join('\n');
-    const hmac = await crypto.subtle.importKey('raw', new TextEncoder().encode(env.VITE_ACRCLOUD_ACCESS_SECRET ?? ''), { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
-    const sig = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign('HMAC', hmac, new TextEncoder().encode(toSign)))));
-    const form = new FormData();
-    form.append('sample', snippet, 'snippet.wav');
-    form.append('sample_bytes', String(snippet.size));
-    form.append('access_key', key);
-    form.append('data_type', 'audio');
-    form.append('signature_version', '1');
-    form.append('signature', sig);
-    form.append('timestamp', timestamp);
-    const res = await fetch(`https://${env.VITE_ACRCLOUD_HOST}/v1/identify`, { method: 'POST', body: form, signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS) });
-    if (!res.ok) throw new Error(`ACRCloud HTTP ${res.status}`);
-    type Music = { title: string; artists?: { name: string }[]; play_offset_ms?: number; score?: number };
-    const body = (await res.json()) as { status: { code: number }; metadata?: { music?: Music[]; custom_files?: Music[] } };
-    if (body.status.code !== 0) return [];
-    return [...(body.metadata?.music ?? []), ...(body.metadata?.custom_files ?? [])].map((m) => ({
-      provider: 'ACRCloud',
-      title: m.title,
-      artist: m.artists?.map((a) => a.name).join(', ') ?? '—',
-      offsetSec: m.play_offset_ms == null ? null : m.play_offset_ms / 1000,
-      score: m.score ?? null,
-    }));
-  },
-};
-
 // Pex / Audible Magic: neural attribution for pitch-shifted or time-stretched material. Their APIs are
 // contract-gated (no public REST endpoint), so the slot stays unconfigured until a backend relay exists.
 const pex: RecognitionAdapter = {
@@ -116,7 +81,7 @@ const pex: RecognitionAdapter = {
   recognize: () => Promise.reject(new Error('Pex requires a server-side relay')),
 };
 
-export const CLOUD_ADAPTERS: RecognitionAdapter[] = [acrcloud, audd, pex];
+export const CLOUD_ADAPTERS: RecognitionAdapter[] = [audd, pex];
 
 // ---- AI vocal-clone detector (Suno / Udio / voice-clone forensics) ----------------------------
 // Looks for > 16 kHz vocoder phase-coherence artefacts, flattened MFCC variance and C2PA assertions. That needs the

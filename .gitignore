@@ -28,3 +28,10 @@ demo-assets/
 
 # showcase audio: commercial recordings, local only
 public/audio/showcase/*.mp3
+
+# Secrets: API keys stay local
+.env
+.env.*
+!.env.example
+clearvault-backend/.env
+clearvault-backend/dist

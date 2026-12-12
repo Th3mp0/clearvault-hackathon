@@ -1,4 +1,5 @@
 
+import { catalogReasons } from './catalogdecision';
 import type { DecisionInput, DecisionReason, DecisionResult, EvidenceGap, Verdict } from './interfaces';
 
 
@@ -54,6 +55,8 @@ export function decide(input: DecisionInput): DecisionResult {
     const info = GAP_INFO[gap];
     reasons.push({ code: gap, severity: 'review', source: info.source, message: info.message, overridable: info.overridable });
   }
+
+  reasons.push(...catalogReasons(input.catalog));
 
   if (nullTest.verdict === 'partial') {
     reasons.push({
