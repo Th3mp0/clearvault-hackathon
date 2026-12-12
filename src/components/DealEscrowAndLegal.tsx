@@ -38,6 +38,8 @@ import {
 import { jsPDF } from 'jspdf';
 import { annexAJson, writeClearanceAnnex, type SampleClearanceAnnex } from '../utils/clearanceAnnexPdf';
 import JSZip from 'jszip';
+import { balanceSplits } from '../utils/dealMath';
+import ModularCounterOffer from './ModularCounterOffer';
 import type { PitchSubmission } from '../types';
 
 export interface DealEscrowAndLegalProps {
@@ -114,24 +116,6 @@ export interface StepGuideItem {
   whyItMattersForBusiness: string;
   howToTest: string[];
   commonPitfall: string;
-}
-
-/**
- * Rescales three shares proportionally so they sum to exactly 100.0% (one decimal).
- * The rounding residue goes to the lead creator; returns null when every share is 0.
- */
-function balanceSplits(creator: number, coProducer: number, label: number) {
-  const total = creator + coProducer + label;
-  if (total <= 0) return null;
-  const co = Math.round((coProducer / total) * 1000) / 10;
-  let lb = Math.round((label / total) * 1000) / 10;
-  let cr = Math.round((100 - co - lb) * 10) / 10;
-  // Both minor shares rounded up while the creator held ~0%: take the excess back from the label share.
-  if (cr < 0) {
-    lb = Math.round((lb + cr) * 10) / 10;
-    cr = 0;
-  }
-  return { creator: cr, coProducer: co, label: lb };
 }
 
 const PLATFORM_FEE_RATE = 0.06; // 6.0% platform transaction fee on gross escrow volume
@@ -3795,6 +3779,9 @@ export default function DealEscrowAndLegal({
                         className="w-28 bg-[#121214] border border-white/15 rounded-lg px-2 py-1 text-xs font-mono tabular-nums text-zinc-100 [color-scheme:dark] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
                       />
                     </label>
+                  )}
+                  {!isTrackCleared && (
+                    <ModularCounterOffer key={track.id} onAccept={(eur) => setGrossById((prev) => ({ ...prev, [track.id]: eur }))} />
                   )}
                 </div>
 

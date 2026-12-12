@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { analyzeStem, chromaMatch, fft, frameFeatures, nullResidualDb, prepareReference, type StemKind } from '../src/utils/sampleForensicsEngine.ts';
+import { DEMO_LYRICS, LYRICS_REFERENCES, compareLyrics, cosineTf, jaccard, shingles } from '../src/utils/lyricsSimilarity.ts';
 
 const A = new URL('../public/audio/', import.meta.url);
 // 16-bit PCM mono WAV at 22.05 kHz, as written by generate-demo-audio.mjs.
@@ -59,4 +60,14 @@ for (const [song, master, file] of [
     for (const m of Object.values(res)) assert.equal(m.verdict, 'clear');
   }
 }
+// Lyrics math: identical text scores 1, disjoint text 0; Night Drive's borrowed chorus is found in the vault reference.
+const w = 'hold on to the night we were made of'.split(' ');
+assert.equal(jaccard(shingles(w), shingles(w)), 1);
+assert.ok(Math.abs(cosineTf(w, w) - 1) < 1e-9);
+assert.equal(compareLyrics('zebra quartz violin', LYRICS_REFERENCES).score, 0);
+const nd = compareLyrics(DEMO_LYRICS['sub-001'], LYRICS_REFERENCES);
+assert.equal(nd.reference?.id, 'GR-L-204');
+assert.equal(nd.lines.filter((l) => l.score === 1).length, 3, 'three chorus lines copied verbatim');
+assert.ok(nd.lines[0].score < 0.5 && nd.lines[0].stanza === 1 && nd.lines[2].stanza === 2);
+console.log(`lyrics: Night Drive vs ${nd.reference?.id} containment ${(nd.containment * 100).toFixed(0)}%  jaccard ${(nd.jaccard * 100).toFixed(0)}%  cosine ${(nd.cosine * 100).toFixed(0)}%`);
 console.log('forensics self-check passed');

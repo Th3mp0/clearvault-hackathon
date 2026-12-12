@@ -183,7 +183,12 @@ async function getSigningKeyPair(): Promise<{ privateKey: CryptoKey; publicJwk: 
             return { privateKey, publicJwk };
         }
     } catch {
-        window.localStorage.removeItem(SIGNING_KEY_STORAGE);
+        // Corrupt key or blocked storage: removeItem can throw too (SecurityError), so it is guarded as well.
+        try {
+            window.localStorage.removeItem(SIGNING_KEY_STORAGE);
+        } catch {
+            /* in-memory key below */
+        }
     }
     const pair = await window.crypto.subtle.generateKey(algo, true, ['sign', 'verify']);
     const privateJwk = await window.crypto.subtle.exportKey('jwk', pair.privateKey);
@@ -198,7 +203,7 @@ async function getSigningKeyPair(): Promise<{ privateKey: CryptoKey; publicJwk: 
 
 async function fetchServerTime(): Promise<string | null> {
     try {
-        const res = await fetch(window.location.origin, { method: 'HEAD', cache: 'no-store' });
+        const res = await fetch(window.location.origin, { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout(3500) });
         const header = res.headers.get('Date');
         return header ? new Date(header).toISOString() : null;
     } catch {

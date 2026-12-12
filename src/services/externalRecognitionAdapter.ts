@@ -51,6 +51,8 @@ export interface RecognitionAdapter {
 }
 
 const env = import.meta.env;
+// Uploads of a whole master need longer than a JSON lookup, but no provider call may hang the scan forever.
+const UPLOAD_TIMEOUT_MS = 15_000;
 
 // AudD: one multipart POST with the API token (https://docs.audd.io/).
 const audd: RecognitionAdapter = {
@@ -61,7 +63,7 @@ const audd: RecognitionAdapter = {
     const form = new FormData();
     form.append('api_token', env.VITE_AUDD_API_TOKEN ?? '');
     form.append('file', snippet, 'snippet.wav');
-    const res = await fetch('https://api.audd.io/', { method: 'POST', body: form });
+    const res = await fetch('https://api.audd.io/', { method: 'POST', body: form, signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS) });
     if (!res.ok) throw new Error(`AudD HTTP ${res.status}`);
     const body = (await res.json()) as { status: string; result: { title: string; artist: string; timecode?: string } | null };
     if (body.status !== 'success' || !body.result) return [];
@@ -90,7 +92,7 @@ const acrcloud: RecognitionAdapter = {
     form.append('signature_version', '1');
     form.append('signature', sig);
     form.append('timestamp', timestamp);
-    const res = await fetch(`https://${env.VITE_ACRCLOUD_HOST}/v1/identify`, { method: 'POST', body: form });
+    const res = await fetch(`https://${env.VITE_ACRCLOUD_HOST}/v1/identify`, { method: 'POST', body: form, signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS) });
     if (!res.ok) throw new Error(`ACRCloud HTTP ${res.status}`);
     type Music = { title: string; artists?: { name: string }[]; play_offset_ms?: number; score?: number };
     const body = (await res.json()) as { status: { code: number }; metadata?: { music?: Music[]; custom_files?: Music[] } };
@@ -127,7 +129,7 @@ export const AI_DETECTOR = {
   label: 'AI vocal-clone detector',
   configured: !!env.VITE_AI_DETECTOR_URL,
   async detect(vocal: Blob): Promise<AiDetection> {
-    const res = await fetch(env.VITE_AI_DETECTOR_URL ?? '', { method: 'POST', body: vocal, headers: { 'Content-Type': vocal.type || 'audio/wav' } });
+    const res = await fetch(env.VITE_AI_DETECTOR_URL ?? '', { method: 'POST', body: vocal, headers: { 'Content-Type': vocal.type || 'audio/wav' }, signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS) });
     if (!res.ok) throw new Error(`AI detector HTTP ${res.status}`);
     const body = (await res.json()) as Partial<AiDetection>;
     const p = Number(body.aiProbability);

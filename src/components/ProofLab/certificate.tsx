@@ -17,7 +17,12 @@ async function getPlatformKey(): Promise<{ privateKey: CryptoKey; publicJwk: Jso
       return { privateKey, publicJwk };
     }
   } catch {
-    window.localStorage.removeItem(PLATFORM_KEY_STORAGE);
+    // Corrupt key or blocked storage: removeItem can throw too (SecurityError).
+    try {
+      window.localStorage.removeItem(PLATFORM_KEY_STORAGE);
+    } catch {
+      /* in-memory key below */
+    }
   }
   const pair = await window.crypto.subtle.generateKey(ECDSA, true, ['sign', 'verify']);
   const privateJwk = await window.crypto.subtle.exportKey('jwk', pair.privateKey);

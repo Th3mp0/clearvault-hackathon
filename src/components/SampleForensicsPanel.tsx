@@ -280,6 +280,7 @@ export default function SampleForensicsPanel({
   onResult,
   onDecide,
   onSendToEscrow,
+  runSignal = 0,
 }: {
   track: PitchSubmission;
   record?: ForensicRecord;
@@ -287,6 +288,8 @@ export default function SampleForensicsPanel({
   onResult: (rec: ForensicRecord) => void;
   onDecide?: (action: 'approve' | 'hold', reason: string) => void;
   onSendToEscrow: () => void;
+  /** Bumped by a parent "run everything" button to start the scan (needs a declaration, like the button). */
+  runSignal?: number;
 }) {
   const s = useForensicStrings();
   const [declaration, setDeclaration] = useState<'original' | 'licensed' | null>(record?.declaration ?? null);
@@ -428,6 +431,11 @@ export default function SampleForensicsPanel({
     srcRef.current = src;
     setPlaying({ kind, side });
   };
+
+  useEffect(() => {
+    if (runSignal) void scan();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only a new signal triggers a scan
+  }, [runSignal]);
 
   const verdictLabel = (st: ForensicStem) => (st.licensed ? s.v.licensed : s.v[st.match.verdict]);
   const verdictTone = (st: ForensicStem) =>

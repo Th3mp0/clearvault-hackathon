@@ -1,18 +1,21 @@
-import { createContext, lazy, Suspense, useContext, useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type MouseEvent, type ReactNode } from 'react';
-import { Bell, Briefcase, Building2, Columns2, Disc3, FlaskConical, Mic, Pause, Play, Plus, Settings, Upload, X } from 'lucide-react';
+import { Component, createContext, lazy, Suspense, useContext, useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type MouseEvent, type ReactNode } from 'react';
+import { Bell, Briefcase, Radar, Building2, Columns2, Disc3, FlaskConical, Mic, Pause, Play, Plus, Settings, Upload, X } from 'lucide-react';
 import AudioEngineAndTracer, { registerStemFiles, transport, type WatermarkPrefs } from './components/AudioEngineAndTracer';
 import type { AudioVerificationResult } from './components/ProofLab/interfaces';
 import type { CastingBrief, PitchSubmission, StemTrack, UserRole } from './types';
 import { setLang, useLang } from './i18n';
 import SampleForensicsPanel, { DecisionControls, clearanceStatus, useForensicStrings, type AuditEntry, type ForensicRecord } from './components/SampleForensicsPanel';
 import type { SampleClearanceAnnex } from './utils/clearanceAnnexPdf';
+import { SHOWCASE_AUDIO, SHOWCASE_FALLBACK_AUDIO, SHOWCASE_ID, showcaseSubmission } from './utils/showcaseCase';
 
 // The two heavy modules load on first visit, keeping them out of the initial bundle.
 const CastingAndProofLab = lazy(() => import('./components/CastingAndProofLab'));
 const DealEscrowAndLegal = lazy(() => import('./components/DealEscrowAndLegal'));
+const PlagiarismForensicsLab = lazy(() => import('./components/PlagiarismForensicsLab'));
+const ShowcaseCase = lazy(() => import('./components/ShowcaseCase'));
 
 type T = ReturnType<typeof useLang>['t'];
-type View = 'catalog' | 'casting' | 'deals';
+type View = 'catalog' | 'casting' | 'ip' | 'deals';
 type Entity = PitchSubmission['entityType'];
 type Sort = 'priority' | 'newest' | 'budget' | 'bpm';
 type Regime = 'micro' | 'profit' | 'norm' | 'individual';
@@ -337,6 +340,7 @@ const ROLE_CARDS = [
 const NAV = [
   { id: 'catalog', icon: Disc3, label: { LABEL_AR: 'navCatalogLabel', CREATOR_B2B: 'navCatalogArtist' } },
   { id: 'casting', icon: FlaskConical, label: { LABEL_AR: 'navLabLabel', CREATOR_B2B: 'navLabArtist' } },
+  { id: 'ip', icon: Radar, label: { LABEL_AR: 'navIp', CREATOR_B2B: 'navIp' } },
   { id: 'deals', icon: Briefcase, label: { LABEL_AR: 'navDealsLabel', CREATOR_B2B: 'navDealsArtist' } },
 ] as const;
 
@@ -707,6 +711,13 @@ export default function App() {
     setActiveId(id);
     setIsUnlockedMaster(false);
   };
+  // Live-demo preset: the real MP3 when the presenter dropped it in public/audio/showcase/, else a bundled demo so playback never fails.
+  const loadShowcase = async () => {
+    const ok = await fetch(SHOWCASE_AUDIO, { method: 'HEAD' }).then((r) => r.ok && (r.headers.get('content-type') ?? '').startsWith('audio'), () => false);
+    const sub = showcaseSubmission(ok ? SHOWCASE_AUDIO : SHOWCASE_FALLBACK_AUDIO);
+    setSubmissions((prev) => [sub, ...prev.filter((p) => p.id !== SHOWCASE_ID)]);
+    selectTrack(SHOWCASE_ID);
+  };
   const openModule = (id: string, next: View) => {
     selectTrack(id);
     setView(next);
@@ -970,6 +981,7 @@ export default function App() {
                 )}
               </>
             ) : (
+              <ModuleBoundary key={`${view}-${activeTrack?.id ?? ''}`}>
               <Suspense fallback={<ModuleFallback />}>
                 {view === 'casting' ? (
               <>
@@ -993,6 +1005,21 @@ export default function App() {
                 onSendToEscrow={sendToEscrow}
               />
               </>
+            ) : view === 'ip' ? (
+              <>
+              {isLabel && <ShowcaseCase track={activeTrack} onLoad={() => void loadShowcase()} />}
+              <PlagiarismForensicsLab
+                key={activeTrack?.id}
+                tracks={isLabel ? submissions : submissions.filter((s) => s.creatorName === account.name)}
+                track={activeTrack}
+                onSelect={selectTrack}
+                record={activeTrack ? forensics[activeTrack.id] : undefined}
+                audit={activeTrack ? (audit[activeTrack.id] ?? []) : []}
+                onResult={onForensicResult}
+                onDecide={isLabel && activeTrack ? (action, reason) => triage(activeTrack.id, action === 'approve' ? 'approve' : 'quarantine', reason) : undefined}
+                onSendToEscrow={sendToEscrow}
+              />
+              </>
             ) : (
               <>
               {activeTrack && <ClearanceBanner track={activeTrack} record={forensics[activeTrack.id]} audit={audit[activeTrack.id] ?? []} />}
@@ -1013,6 +1040,7 @@ export default function App() {
               </>
                 )}
               </Suspense>
+              </ModuleBoundary>
             )}
           </main>
         </div>
@@ -1255,6 +1283,26 @@ function TourBanner({ step, onStep, onClose }: { step: number; onStep: (i: numbe
       </ol>
     </div>
   );
+}
+
+/** A module that throws while rendering shows a recoverable notice instead of blanking the whole app. */
+class ModuleBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state = { error: null as Error | null };
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div role="alert" className="m-6 rounded-2xl border border-rose-500/25 bg-[#18181B] p-5 text-sm text-zinc-300">
+        <p className="font-semibold text-rose-300">Module error / Eroare în modul</p>
+        <p className="mt-1 break-words text-xs text-zinc-400">{this.state.error.message}</p>
+        <button type="button" onClick={() => this.setState({ error: null })} className="mt-3 rounded-full border border-white/15 px-3 py-1.5 text-xs text-zinc-200 hover:border-white/30">
+          Retry / Reîncearcă
+        </button>
+      </div>
+    );
+  }
 }
 
 function ModuleFallback() {

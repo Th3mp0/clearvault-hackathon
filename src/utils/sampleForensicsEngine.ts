@@ -126,7 +126,8 @@ export function constellation(spec: Spectrogram): Landmark[] {
       for (let k = kLo; k <= kHi; k++) {
         sum += mag[k];
         sq += mag[k] * mag[k];
-        if (mag[k] > peakMag[m]) {
+        // Only true spectral peaks compete: a band's loudest bin may be the skirt of a partial just outside it.
+        if (mag[k] > peakMag[m] && mag[k] >= mag[k - 1] && mag[k] > (mag[k + 1] ?? 0)) {
           peakMag[m] = mag[k];
           peakBin[m] = k;
         }
@@ -136,11 +137,17 @@ export function constellation(spec: Spectrogram): Landmark[] {
     });
     let held = -1; // bin of the landmark this band emitted on the previous frame
     peakMag.forEach((v, m) => {
-      // A peak on the band's edge bin is the skirt of a neighbour band's partial (leakage), not a landmark.
-      const edge = peakBin[m] === kLo || peakBin[m] === kHi;
-      const hit = v > threshold[m] && v > floor && !edge;
+      const hit = v > threshold[m] && v > floor;
       // A sustained partial keeps only its onset: repeats would mint identical pitch-ambiguous (f, f, Δt) hashes.
-      if (hit && Math.abs(peakBin[m] - held) > 1) out.push({ t: m, hz: peakBin[m] * spec.binHz });
+      if (hit && Math.abs(peakBin[m] - held) > 1) {
+        // Parabolic interpolation of the log-free peak: one bin is ~56 cents at 330 Hz, coarser than the quarter-tone
+        // hash grid, so raw bins made transposed landmarks round to different hash fields and pitch shifts went unmatched.
+        const mag = spec.frames[m];
+        const [a, b, c] = [mag[peakBin[m] - 1], mag[peakBin[m]], mag[peakBin[m] + 1]];
+        const d = a - 2 * b + c;
+        const delta = d < 0 ? Math.max(-0.5, Math.min(0.5, (0.5 * (a - c)) / d)) : 0;
+        out.push({ t: m, hz: (peakBin[m] + delta) * spec.binHz });
+      }
       held = hit ? peakBin[m] : -1;
     });
   }
@@ -260,12 +267,29 @@ export type Reference = {
   chroma: Float32Array;
 };
 
-/** Precomputes a reference's constellation hashes for every candidate pitch shift and its chroma. */
+/** The spectrogram re-pitched by `ratio`: |X'[k]| = |X[k / ratio]|, linearly interpolated between bins. */
+function scaleSpectrum(spec: Spectrogram, ratio: number): Spectrogram {
+  const frames = spec.frames.map((mag) => {
+    const out = new Float32Array(mag.length);
+    for (let k = 0; k < mag.length; k++) {
+      const src = k / ratio;
+      const i = Math.floor(src);
+      if (i + 1 < mag.length) out[k] = mag[i] + (mag[i + 1] - mag[i]) * (src - i);
+    }
+    return out;
+  });
+  return { ...spec, frames };
+}
+
+/**
+ * Precomputes a reference's constellation hashes for every candidate pitch shift and its chroma. Each shift picks
+ * its landmarks on the re-pitched spectrogram: a transposition moves partials across the fixed band edges, so
+ * moving the unshifted landmarks would miss the peaks a transposed stem actually emits.
+ */
 export function prepareReference(id: string, samples: Float32Array, sampleRate = ANALYSIS_SR): Reference {
   const spec = stft(samples, sampleRate);
-  const marks = constellation(spec);
   const pairsByShift = new Map<number, HashedPair[]>();
-  for (let s = -6; s <= 6; s++) pairsByShift.set(s, pairHashes(marks, s));
+  for (let s = -6; s <= 6; s++) pairsByShift.set(s, pairHashes(constellation(s === 0 ? spec : scaleSpectrum(spec, 2 ** (s / 12)))));
   return { id, duration: samples.length / sampleRate, pairsByShift, chroma: chroma(spec) };
 }
 
@@ -292,7 +316,9 @@ export function verdictFor(kind: StemKind, total: number): Verdict {
 
 export function analyzeStem(kind: StemKind, samples: Float32Array, refs: Reference[], sampleRate = ANALYSIS_SR): StemMatch {
   const spec = stft(samples, sampleRate);
-  const index = indexHashes(pairHashes(constellation(spec)));
+  // Δt is quantised to frames, so the same two notes land 21 or 22 frames apart depending on where the sample starts
+  // against the STFT grid: the stem side is indexed at Δt ± 1 too (Δt is the hash's low field, 3…25, so ±1 stays in it).
+  const index = indexHashes(pairHashes(constellation(spec)).flatMap((p) => [p, { hash: p.hash - 1, t: p.t }, { hash: p.hash + 1, t: p.t }]));
   const whole = chroma(spec);
   let best: StemMatch = { referenceId: null, constellation: 0, chroma: 0, total: 0, semitones: 0, startSec: null, endSec: null, verdict: 'clear' };
   for (const ref of refs) {
@@ -314,7 +340,8 @@ export function analyzeStem(kind: StemKind, samples: Float32Array, refs: Referen
         constellation: sConst,
         chroma: c.similarity,
         total,
-        semitones: c.semitones,
+        // Chroma cannot tell +6 from −6 (same rotation mod 12); an aligned constellation knows the signed shift.
+        semitones: found ? align.shift : c.semitones,
         startSec: start,
         endSec: start === null ? null : Math.min(samples.length / sampleRate, start + ref.duration),
         verdict: verdictFor(kind, total),
