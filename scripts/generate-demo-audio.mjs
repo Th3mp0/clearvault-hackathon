@@ -1,5 +1,6 @@
 // Synthesizes the bundled demo audio (CC0, made here): 4 stems, an unmastered demo, a master and an "AI clone" sample.
-// Run: node scripts/generate-demo-audio.mjs  → writes public/audio/{stems,demos}/*.wav and a REAPER project.
+// Run: node scripts/generate-demo-audio.mjs  → writes public/audio/{stems,demos,refs}/*.wav and a REAPER project.
+// Existing files render first and stay byte-identical; the forensics scenario only appends.
 import { mkdirSync, writeFileSync } from 'node:fs';
 
 const SR = 22050;
@@ -63,6 +64,23 @@ const aiClone = render((t) => {
   return (Math.sin(2 * Math.PI * (330 + vib) * t) * 0.35 + pad[Math.floor(t * SR) % LEN] * 1.4) * (0.6 + 0.4 * Math.sin(t * 0.8));
 });
 
+// "Glass Horizon": a 95 BPM cinematic brass swell (sawtooth stack through a slow-opening one-pole filter) over a timpani pulse.
+const CUE_BEAT = 60 / 95;
+const CUE_ROOTS = [50, 46, 53, 48]; // D, Bb, F, C
+let lp = 0;
+const cue = render((t) => {
+  const bar = Math.floor(t / (CUE_BEAT * 4)) % 4;
+  const inBar = (t % (CUE_BEAT * 4)) / (CUE_BEAT * 4);
+  const r = CUE_ROOTS[bar];
+  const brass = [r, r + 7, r + 12, r + 16].reduce((sum, m) => sum + (((t * midiHz(m)) % 1) * 2 - 1), 0) / 4;
+  const a = 0.02 + 0.25 * inBar; // filter opens across each bar: the "swell"
+  lp += a * (brass - lp);
+  const inBeat = t % CUE_BEAT;
+  const timp = Math.sin(2 * Math.PI * midiHz(r - 12) * inBeat) * Math.exp(-inBeat * 6);
+  return lp * (0.25 + 0.5 * inBar) + timp * 0.5;
+});
+const cuePeak = cue.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+
 function wav(samples) {
   const buf = Buffer.alloc(44 + samples.length * 2);
   buf.write('RIFF', 0);
@@ -88,10 +106,71 @@ for (const [name, data] of Object.entries(STEMS)) writeFileSync(new URL(`stems/n
 writeFileSync(new URL('demos/night-drive_demo.wav', root), wav(demo));
 writeFileSync(new URL('demos/night-drive_master.wav', root), wav(master));
 writeFileSync(new URL('demos/glass-hearts_ai_voice.wav', root), wav(aiClone));
+writeFileSync(new URL('demos/glass-horizon_cue.wav', root), wav(cue.map((v) => (v / cuePeak) * 0.8)));
 writeFileSync(
   new URL('demos/night-drive.rpp', root),
   `<REAPER_PROJECT 0.1 "7.22/win64" 1765000000\n  TEMPO ${BPM} 4 4\n${Object.keys(STEMS)
     .map((n) => `  <TRACK\n    NAME ${n}\n    <ITEM\n      <SOURCE WAVE\n        FILE "night-drive_${n}.wav"\n      >\n    >\n  >`)
     .join('\n')}\n>\n`,
 );
+
+// ---- Sample-forensics scenario --------------------------------------------------------------
+// Reference library (public/audio/refs) + "Velvet Static": its Vocals stem reuses the Splice vocal
+// loop pitched +2 semitones at 4.6 s (blocking flag), its Drums stem loops the generic 808 bar (advisory).
+let fseed = 0x5eed01;
+const fnoise = () => ((fseed = (fseed * 1103515245 + 12345) >>> 0) / 2 ** 31) - 1;
+const renderN = (len, fn) => Float32Array.from({ length: len }, (_, i) => fn(i / SR, i));
+const VLEN = SR * 12;
+const voice = (notes, transpose) => (t) => {
+  const step = Math.floor(t / 0.5) % notes.length;
+  const inStep = t % 0.5;
+  const f = midiHz(notes[step] + transpose);
+  const env = Math.min(1, inStep * 30) * Math.min(1, (0.5 - inStep) * 30);
+  return [1, 0.6, 0.45, 0.3, 0.2, 0.12].reduce((sum, a, h) => sum + a * Math.sin(2 * Math.PI * f * (h + 1) * t), 0) * env * 0.25;
+};
+const LOOP_NOTES = [64, 67, 69, 71, 69, 67, 64, 62];
+const refVox = renderN(SR * 4, voice(LOOP_NOTES, 0));
+
+const hatNoise = renderN(SR * 2, () => fnoise());
+const kick808 = (t, t0) => (t < t0 ? 0 : Math.sin(2 * Math.PI * (45 + 60 * Math.exp(-(t - t0) * 25)) * (t - t0)) * Math.exp(-(t - t0) * 2.2));
+const ref808 = renderN(SR * 2, (t, i) => 0.8 * (kick808(t, 0) + kick808(t, 1.25)) + Math.exp(-(t % 0.25) * 120) * hatNoise[i] * 0.3);
+
+const GR_ARP = [62, 65, 69, 72, 69, 65, 62, 57];
+const refGr204 = renderN(SR * 4, (t) => {
+  const f = midiHz(GR_ARP[Math.floor(t / 0.25) % GR_ARP.length]);
+  const inStep = t % 0.25;
+  return Math.sign(Math.sin(2 * Math.PI * f * t)) * 0.3 * Math.exp(-inStep * 8);
+});
+
+const SAMPLE_AT = 4.6;
+const OWN_NOTES = [57, 60, 62, 60, 57, 55, 57, 52];
+const ownVox = voice(OWN_NOTES, 0);
+const lifted = voice(LOOP_NOTES, 2);
+const vsVocals = renderN(VLEN, (t) => (t >= SAMPLE_AT && t < SAMPLE_AT + 4 ? lifted(t - SAMPLE_AT) : ownVox(t) * 0.8));
+const clapNoise = renderN(SR, () => fnoise());
+const vsDrums = renderN(VLEN, (t, i) => {
+  const beat = t % 1;
+  const clap = Math.floor(t * 2) % 2 === 1 ? Math.exp(-(t % 0.5) * 25) * clapNoise[i % SR] * 0.5 : 0;
+  return ref808[i % (SR * 2)] + (beat >= 0.5 ? clap : 0);
+});
+const VS_ROOTS = [45, 41, 43, 40];
+const vsBass = renderN(VLEN, (t) => {
+  const f = midiHz(VS_ROOTS[Math.floor(t / 2) % 4] - 12);
+  return Math.sin(2 * Math.PI * f * t) * 0.6 * Math.exp(-((t % 0.5) * 3));
+});
+const vsSynth = renderN(VLEN, (t) => {
+  const r = VS_ROOTS[Math.floor(t / 2) % 4] + 12;
+  return [r, r + 3, r + 7, r + 10].reduce((sum, m) => sum + Math.sin(2 * Math.PI * midiHz(m) * t), 0) * 0.08;
+});
+const VS = { drums: vsDrums, bass: vsBass, vocals: vsVocals, synth: vsSynth };
+const vsMix = renderN(VLEN, (_, i) => vsDrums[i] + vsBass[i] + vsVocals[i] + vsSynth[i]);
+const vsPeak = vsMix.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+const norm = (x, peakOf) => x.map((v) => (v / peakOf) * 0.75);
+
+mkdirSync(new URL('refs/', root), { recursive: true });
+writeFileSync(new URL('refs/splice_midnight-noir-vox_loop04.wav', root), wav(norm(refVox, refVox.reduce((m, v) => Math.max(m, Math.abs(v)), 0))));
+writeFileSync(new URL('refs/tracklib_generic-808_loop12.wav', root), wav(norm(ref808, ref808.reduce((m, v) => Math.max(m, Math.abs(v)), 0))));
+writeFileSync(new URL('refs/global-records_vault_gr-204.wav', root), wav(norm(refGr204, 1)));
+for (const [name, data] of Object.entries(VS)) writeFileSync(new URL(`stems/velvet-static_${name}.wav`, root), wav(norm(data, vsPeak)));
+writeFileSync(new URL('demos/velvet-static_master.wav', root), wav(norm(vsMix, vsPeak)));
 console.log('demo audio written to public/audio/');

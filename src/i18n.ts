@@ -25,6 +25,7 @@ const en = {
   entityPF: 'Individual (PF)',
   allPitches: 'All Pitches',
   c2paVerified: 'C2PA Verified',
+  needsReview: 'Needs Review',
   aiQuarantined: 'AI Quarantined',
   protectedF: 'Protected',
   masterUnlocked: 'Master Unlocked',
@@ -78,6 +79,7 @@ const en = {
   inboxEmpty: 'Nothing here yet.',
   evUpload: (t: string, who: string) => `New pitch “${t}” from ${who}`,
   evQuarantine: (t: string) => `“${t}” quarantined: suspected AI voice clone`,
+  evSampleQuarantine: (t: string) => `“${t}” quarantined: unlicensed sample match (forensic scan)`,
   evReview: (t: string) => `“${t}” needs review: proof incomplete`,
   evVerified: (t: string) => `“${t}” passed the proof check`,
   evSealed: (t: string) => `Deal sealed for “${t}”, master unlocked`,
@@ -127,7 +129,7 @@ const en = {
   plMissing: 'Upload the original demo and the master.',
   plEmpty: 'Load the 1-click demo or upload your own files. The report and signed certificate appear here.',
   plWhatYouGet: 'What the report proves',
-  plSteps: ['SHA-256 hashes', 'Demo ↔ master fingerprint', 'Stem null test, DAW project & metadata', 'Signed timestamp', 'AI detection & decision', 'Signed certificate'],
+  plSteps: ['SHA-256 file hashing', 'Stem null test & spectral check', 'DAW & C2PA provenance', 'Certificate issued'],
   plDownload: 'Download certificate (JSON)',
   plApprove: (r: string) => `Approve as ${r}`,
   plVerified: 'Verified',
@@ -144,6 +146,23 @@ const en = {
   plTimestamp: 'Timestamp',
   plMissingVal: 'missing',
   plNoKyc: 'no KYC',
+  plCertTitle: 'ClearVault Proof Certificate',
+  plHumanScore: 'Human authorship score',
+  plHumanScoreNote: 'Estimate: 100 minus the AI score (simulated) minus 5 per evidence gap.',
+  plChecklist: 'Stem & DAW checklist',
+  plCheckStems: (n: number) => `${n} stems uploaded (min. 4)`,
+  plCheckNull: 'Stem null test passed',
+  plCheckDaw: 'DAW project valid',
+  plCheckC2pa: 'C2PA manifest embedded',
+  plCheckKyc: 'Anti-cloning KYC declaration signed',
+  plSplits: 'Proposed split',
+  plSplitsValue: (p: number) => `Lead creator ${p.toFixed(1)}% · remaining ${(100 - p).toFixed(1)}% to co-producer / label (finalized in Escrow)`,
+  plCopyHash: 'Copy hash',
+  plCopied: 'Copied ✓',
+  plReceipt: 'Printable receipt (.html)',
+  plManifest: 'C2PA manifest (.jsonld)',
+  plSendEscrow: 'Send to Deal Escrow →',
+  plSendBlocked: 'Quarantined tracks cannot go to escrow',
 };
 
 type Dict = typeof en;
@@ -171,6 +190,7 @@ const ro: Dict = {
   entityPF: 'Persoană Fizică',
   allPitches: 'Toate pitch-urile',
   c2paVerified: 'Verificat C2PA',
+  needsReview: 'Necesită review',
   aiQuarantined: 'Carantină AI',
   protectedF: 'Protejat',
   masterUnlocked: 'Master deblocat',
@@ -223,6 +243,7 @@ const ro: Dict = {
   inboxEmpty: 'Nimic aici încă.',
   evUpload: (t, who) => `Pitch nou „${t}” de la ${who}`,
   evQuarantine: (t) => `„${t}” în carantină: suspiciune de clonare vocală AI`,
+  evSampleQuarantine: (t) => `„${t}” în carantină: potrivire de sample nelicențiată (scanare forensică)`,
   evReview: (t) => `„${t}” necesită review: dovezi incomplete`,
   evVerified: (t) => `„${t}” a trecut verificarea de autorat`,
   evSealed: (t) => `Contract sigilat pentru „${t}”, master deblocat`,
@@ -270,7 +291,7 @@ const ro: Dict = {
   plMissing: 'Încarcă demo-ul original și masterul.',
   plEmpty: 'Încarcă demo-ul cu un click sau fișierele tale. Raportul și certificatul semnat apar aici.',
   plWhatYouGet: 'Ce dovedește raportul',
-  plSteps: ['Hash-uri SHA-256', 'Amprentă demo ↔ master', 'Null test, proiect DAW și metadate', 'Timestamp semnat', 'Detecție AI și decizie', 'Certificat semnat'],
+  plSteps: ['Hash SHA-256 al fișierelor', 'Null test pe stem-uri și analiză spectrală', 'Proveniență DAW și C2PA', 'Certificat emis'],
   plDownload: 'Descarcă certificatul (JSON)',
   plApprove: (r) => `Aprobă ca ${r}`,
   plVerified: 'Verificat',
@@ -287,15 +308,41 @@ const ro: Dict = {
   plTimestamp: 'Timestamp',
   plMissingVal: 'lipsă',
   plNoKyc: 'fără KYC',
+  plCertTitle: 'Certificat de proveniență ClearVault',
+  plHumanScore: 'Scor de autorat uman',
+  plHumanScoreNote: 'Estimare: 100 minus scorul AI (simulat) minus 5 pentru fiecare dovadă lipsă.',
+  plChecklist: 'Checklist stem-uri și DAW',
+  plCheckStems: (n) => `${n} stem-uri încărcate (min. 4)`,
+  plCheckNull: 'Null test pe stem-uri trecut',
+  plCheckDaw: 'Proiect DAW valid',
+  plCheckC2pa: 'Manifest C2PA încorporat',
+  plCheckKyc: 'Declarație KYC anti-clonare semnată',
+  plSplits: 'Split propus',
+  plSplitsValue: (p) => `Creator principal ${p.toFixed(1)}% · restul de ${(100 - p).toFixed(1)}% la co-producător / label (se finalizează în Escrow)`,
+  plCopyHash: 'Copiază hash-ul',
+  plCopied: 'Copiat ✓',
+  plReceipt: 'Chitanță printabilă (.html)',
+  plManifest: 'Manifest C2PA (.jsonld)',
+  plSendEscrow: 'Trimite în Deal Escrow →',
+  plSendBlocked: 'Piesele din carantină nu pot intra în escrow',
 };
 
 const DICTS = { en, ro };
 const listeners = new Set<() => void>();
-let lang: Lang = localStorage.getItem('cv-lang') === 'en' ? 'en' : 'ro';
+let lang: Lang = 'ro';
+try {
+  if (localStorage.getItem('cv-lang') === 'en') lang = 'en';
+} catch {
+  // Storage blocked: default language.
+}
 
 export function setLang(next: Lang) {
   lang = next;
-  localStorage.setItem('cv-lang', next);
+  try {
+    localStorage.setItem('cv-lang', next);
+  } catch {
+    // Storage blocked: the choice lasts this session.
+  }
   document.documentElement.lang = next;
   listeners.forEach((l) => l());
 }

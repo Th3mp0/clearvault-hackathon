@@ -36,6 +36,7 @@ import {
   Stamp,
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
+import { annexAJson, writeClearanceAnnex, type SampleClearanceAnnex } from '../utils/clearanceAnnexPdf';
 import JSZip from 'jszip';
 import type { PitchSubmission } from '../types';
 
@@ -46,6 +47,8 @@ export interface DealEscrowAndLegalProps {
   onClearTrack?: (trackId: string) => void;
   onTrackCleared?: (trackId: string, receipt: ClearedReceipt) => void;
   showTutorialByDefault?: boolean;
+  /** Forensic sample-clearance receipt: Annex A of the contract PDF, the ZIP manifest and the JSON inspector. */
+  sampleClearance?: SampleClearanceAnnex;
 }
 
 export type EntityKind = 'PFA' | 'SRL' | 'INDIVIDUAL';
@@ -207,7 +210,7 @@ const DEMO_DEAL_CANDIDATES: PitchSubmission[] = [
 const DEAL_PRESETS: DealPresetConfig[] = [
   {
     id: 'STANDARD_SYNC',
-    label: 'Standard Sync Split',
+    label: 'Sync Commercial',
     tag: '50 / 20 / 30',
     description: 'Balanced commercial sync split across Lead Creator, Co-Producer, and Label / Publisher.',
     creator: 50,
@@ -218,7 +221,7 @@ const DEAL_PRESETS: DealPresetConfig[] = [
   },
   {
     id: 'CREATOR_FIRST',
-    label: 'Creator-First Indie',
+    label: 'Indie Creator-First',
     tag: '70 / 15 / 15',
     description: 'High creator retention model for independent masters with light publishing representation.',
     creator: 70,
@@ -229,18 +232,18 @@ const DEAL_PRESETS: DealPresetConfig[] = [
   },
   {
     id: 'LABEL_SPLIT',
-    label: 'Label Master Co-Op',
-    tag: '40 / 20 / 40',
-    description: 'Structured for label-backed masters requiring marketing, clearance, and catalog administration.',
-    creator: 40,
-    coProducer: 20,
-    labelShare: 40,
+    label: 'Equal Split',
+    tag: '33.3 / 33.3 / 33.4',
+    description: 'Three equal partners; the extra 0.1% goes to the label share so the total is exactly 100.0%.',
+    creator: 33.3,
+    coProducer: 33.3,
+    labelShare: 33.4,
     businessRationale:
-      'Aligns upfront sync capital and catalog promotion incentives across studio, co-writer, and label.',
+      'Fastest agreement for co-written cues where creator, co-producer and label contributed equally.',
   },
   {
     id: 'WORK_FOR_HIRE',
-    label: 'Direct Buyout / Session',
+    label: 'Direct Buyout',
     tag: '80 / 20 / 0',
     description: 'Two-party split between Lead Creator and Co-Producer with zero label cut.',
     creator: 80,
@@ -1960,6 +1963,7 @@ export default function DealEscrowAndLegal({
   onClearTrack,
   onTrackCleared,
   showTutorialByDefault = false,
+  sampleClearance,
 }: DealEscrowAndLegalProps) {
   const [localSelectedId, setLocalSelectedId] = useState<string | null>(null);
   const escrowTimerRef = useRef<number | null>(null);
@@ -2007,6 +2011,9 @@ export default function DealEscrowAndLegal({
   const [clearedReceipts, setClearedReceipts] = useState<Record<string, ClearedReceipt>>({});
   const [isBuildingZip, setIsBuildingZip] = useState<boolean>(false);
   const [lastExportNotice, setLastExportNotice] = useState<string | null>(null);
+  const [grossById, setGrossById] = useState<Record<string, number>>({});
+  const [amendingById, setAmendingById] = useState<Record<string, boolean>>({});
+  const [auditById, setAuditById] = useState<Record<string, { at: string; text: string }[]>>({});
   const [dealNotes, setDealNotes] = useState<string>(
     'Non-exclusive 24-month commercial sync & digital campaign clearance with strict anti-voice-cloning protection.'
   );
@@ -2160,8 +2167,10 @@ export default function DealEscrowAndLegal({
   const splitDelta = Number((100 - totalSplitPercent).toFixed(1));
   const isSplitValid = Math.abs(splitDelta) < 0.05;
 
-  const platformFeeEur = Number((track.priceEur * PLATFORM_FEE_RATE).toFixed(2));
-  const netEscrowEur = Number((track.priceEur - platformFeeEur).toFixed(2));
+  // The negotiated gross can differ from the brief budget; it drives every payout, the PDF and the ZIP.
+  const grossEur = grossById[track.id] ?? track.priceEur;
+  const platformFeeEur = Number((grossEur * PLATFORM_FEE_RATE).toFixed(2));
+  const netEscrowEur = Number((grossEur - platformFeeEur).toFixed(2));
 
   const creatorGrossShareEur = Number(((netEscrowEur * creatorSplit) / 100).toFixed(2));
   const withholdingTaxEur =
@@ -2196,7 +2205,12 @@ export default function DealEscrowAndLegal({
   const isBlockedByCompliance = track.isAiQuarantined || !track.c2paVerified;
   const taxValidation = validateTaxId(entityType, taxRegime, taxIdInput);
   const receipt = clearedReceipts[track.id] ?? null;
-  const isTrackCleared = track.status === 'CLEARED' || receipt !== null;
+  const isAmending = amendingById[track.id] === true;
+  // An amendment reopens the splits of a sealed deal until it is sealed again.
+  const isTrackCleared = (track.status === 'CLEARED' || receipt !== null) && !isAmending;
+  const auditLog = auditById[track.id] ?? [];
+  const logAudit = (trackId: string, text: string) =>
+    setAuditById((prev) => ({ ...prev, [trackId]: [...(prev[trackId] ?? []), { at: new Date().toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'medium' }), text }] }));
 
   const canExecuteEscrow =
     !isBlockedByCompliance &&
@@ -2224,7 +2238,7 @@ export default function DealEscrowAndLegal({
         entityType,
         taxId: taxValidation.normalized,
         taxRegime,
-        grossEur: track.priceEur,
+        grossEur: grossEur,
         platformFeeEur,
         netEur: netEscrowEur,
         withholdingTaxEur,
@@ -2248,6 +2262,11 @@ export default function DealEscrowAndLegal({
         ...prev,
         [targetTrackId]: newReceipt,
       }));
+      setAmendingById((prev) => ({ ...prev, [targetTrackId]: false }));
+      logAudit(
+        targetTrackId,
+        `${isAmending ? 'Amended & re-sealed' : 'Sealed'} ${newReceipt.transactionId} · gross ${formatEur(grossEur)} · splits ${creatorSplit.toFixed(1)} / ${coProducerSplit.toFixed(1)} / ${labelSplit.toFixed(1)}% · ${TAX_REGIME_OPTIONS[taxRegime].badge}`
+      );
       setIsExecutingEscrow(false);
       escrowTimerRef.current = null;
 
@@ -2391,7 +2410,7 @@ export default function DealEscrowAndLegal({
     doc.setFontSize(8.3);
     doc.setTextColor(75, 85, 99);
     doc.text(
-      `Gross Escrow: ${formatPdfEur(track.priceEur)}   |   ClearVault Fee (6.0%): -${formatPdfEur(platformFeeEur)}   |   Net Distributable Pool: ${formatPdfEur(netEscrowEur)}`,
+      `Gross Escrow: ${formatPdfEur(grossEur)}   |   ClearVault Fee (6.0%): -${formatPdfEur(platformFeeEur)}   |   Net Distributable Pool: ${formatPdfEur(netEscrowEur)}`,
       16,
       sec2Y + 5.5
     );
@@ -2533,6 +2552,8 @@ export default function DealEscrowAndLegal({
       { align: 'center' }
     );
 
+    // Annex A always closes the contract; tracks without a scan get an explicit "no report yet" page.
+    writeClearanceAnnex(doc, sampleClearance, `${track.title} · ${track.creatorName} · ${entityType} ${normalizedTax}`);
     return doc;
   };
 
@@ -2582,9 +2603,10 @@ export default function DealEscrowAndLegal({
           taxRegime,
           withholdingTaxRate: taxRegime === 'RO_INDIVIDUAL' ? INDIVIDUAL_WITHHOLDING_RATE : 0,
         },
+        annexA: annexAJson(sampleClearance),
         financials: {
           currency: 'EUR',
-          grossEscrowEur: track.priceEur,
+          grossEscrowEur: grossEur,
           platformFeeRate: PLATFORM_FEE_RATE,
           platformFeeEur,
           netDistributableEur: netEscrowEur,
@@ -2649,9 +2671,12 @@ export default function DealEscrowAndLegal({
       document.body.appendChild(anchor);
       anchor.click();
       document.body.removeChild(anchor);
-      URL.revokeObjectURL(url);
+      // Deferred: revoking in the same tick can cancel the download in some browsers.
+      window.setTimeout(() => URL.revokeObjectURL(url), 0);
 
       setLastExportNotice(`Downloaded complete sync bundle: ${zipFilename}`);
+    } catch (e) {
+      setLastExportNotice(`Sync bundle failed: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setIsBuildingZip(false);
     }
@@ -3033,7 +3058,7 @@ export default function DealEscrowAndLegal({
                   total: totalSplitPercent,
                 },
                 payoutsEur: {
-                  gross: track.priceEur,
+                  gross: grossEur,
                   platformFee: platformFeeEur,
                   netPool: netEscrowEur,
                   withholdingTax: withholdingTaxEur,
@@ -3043,6 +3068,7 @@ export default function DealEscrowAndLegal({
                 },
                 escrowState: isTrackCleared ? 'SEALED_CLEARED' : 'DRAFT_PENDING',
                 receiptId: receipt?.transactionId ?? null,
+                annexA: annexAJson(sampleClearance),
               },
               null,
               2
@@ -3751,16 +3777,32 @@ export default function DealEscrowAndLegal({
                     Gross Deal Value
                   </span>
                   <div className="text-3xl font-bold text-zinc-100 tracking-tight tabular-nums mt-0.5">
-                    {formatEur(track.priceEur)}{' '}
+                    {formatEur(grossEur)}{' '}
                     <span className="text-sm font-normal text-zinc-500">EUR</span>
                   </div>
+                  {!isTrackCleared && (
+                    <label className="mt-2 flex items-center gap-2 text-[11px] text-zinc-400">
+                      <span>Edit gross (€)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={50}
+                        value={grossEur}
+                        onChange={(e) => {
+                          const v = Number.parseFloat(e.target.value);
+                          setGrossById((prev) => ({ ...prev, [track.id]: Number.isFinite(v) ? Math.max(0, Math.round(v * 100) / 100) : 0 }));
+                        }}
+                        className="w-28 bg-[#121214] border border-white/15 rounded-lg px-2 py-1 text-xs font-mono tabular-nums text-zinc-100 [color-scheme:dark] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+                      />
+                    </label>
+                  )}
                 </div>
 
                 {/* Fee & Net Distributable Breakdown */}
                 <ol className="space-y-2 pt-3 border-t border-white/[0.08] text-sm tabular-nums">
                   <li className="flex justify-between text-zinc-300">
                     <span><span className="text-zinc-500">1.</span> Gross value</span>
-                    <span className="font-mono text-zinc-100">{formatEur(track.priceEur)}</span>
+                    <span className="font-mono text-zinc-100">{formatEur(grossEur)}</span>
                   </li>
                   <li className="flex justify-between text-zinc-400">
                     <span><span className="text-zinc-500">2.</span> Platform fee ({(PLATFORM_FEE_RATE * 100).toFixed(1)}%)</span>
@@ -3890,6 +3932,32 @@ export default function DealEscrowAndLegal({
                         </p>
                       </>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAmendingById((prev) => ({ ...prev, [track.id]: true }));
+                        setLegalConsentChecked(false);
+                        logAudit(track.id, 'Amendment opened: splits unlocked, consent must be given again');
+                      }}
+                      className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-200 underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] rounded"
+                    >
+                      <Unlock className="w-3.5 h-3.5" />
+                      Amend deal (unlock splits)
+                    </button>
+                  </div>
+                )}
+
+                {auditLog.length > 0 && (
+                  <div className="space-y-1.5">
+                    <span className="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider">Deal audit timeline</span>
+                    <ol className="space-y-1.5 border-l border-white/10 pl-3">
+                      {auditLog.map((entry, i) => (
+                        <li key={i} className="text-[11px] leading-relaxed text-zinc-300">
+                          <span className="block font-mono text-zinc-500 tabular-nums">{entry.at}</span>
+                          <span className="break-words">{entry.text}</span>
+                        </li>
+                      ))}
+                    </ol>
                   </div>
                 )}
 

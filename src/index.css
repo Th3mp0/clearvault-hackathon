@@ -1,8 +1,13 @@
 @import "tailwindcss";
 
+/* RFC type stack: Inter + JetBrains Mono when installed, system faces otherwise. No webfont download, so offline/LAN demos still render. */
+@theme {
+  --font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
 :root {
-  /* System faces only: no webfont download, so offline/LAN demos render identically. */
-  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  font-family: var(--font-sans);
 }
 
 /* Hashes, IDs, BPM, EUR and watermark codes line up in columns. */
@@ -29,4 +34,14 @@
 
 @media (prefers-reduced-motion: reduce) {
   .cv-fade, .cv-pulse, .cv-pop { animation: none; }
+}
+
+/* Slide-over drawer (Triage Inbox). */
+@keyframes cv-drawer {
+  from { transform: translateX(24px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+.cv-drawer[open] { animation: cv-drawer 200ms ease-out both; }
+@media (prefers-reduced-motion: reduce) {
+  .cv-drawer[open] { animation: none; }
 }
