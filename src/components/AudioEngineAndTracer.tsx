@@ -187,22 +187,26 @@ function drawScan(canvas: HTMLCanvasElement, scan: Scan) {
   const g = canvas.getContext('2d');
   if (!g) return;
   g.scale(dpr, dpr);
-  g.fillStyle = '#fafafa'; // zinc-50
+  g.fillStyle = '#121214';
   g.fillRect(0, 0, w, h);
-  g.fillStyle = '#e4e4e7'; // zinc-200
+  g.fillStyle = 'rgba(255, 255, 255, 0.08)';
   g.fillRect(0, h / 2, w, 1);
   const max = Math.max(...scan.peaks, 1e-6);
   const colW = w / COLS;
-  g.fillStyle = '#4f46e5'; // indigo-600
+  const wave = g.createLinearGradient(0, 0, 0, h);
+  wave.addColorStop(0, '#60A5FA');
+  wave.addColorStop(0.5, '#3B82F6');
+  wave.addColorStop(1, '#60A5FA');
+  g.fillStyle = wave;
   scan.peaks.forEach((p, i) => {
     const bar = Math.max(1, (p / max) * (h - 12));
     g.fillRect(i * colW + 0.5, (h - bar) / 2, Math.max(1, colW - 1), bar);
   });
   for (const t of scan.hits) {
     const x = (t / scan.duration) * w;
-    g.fillStyle = 'rgba(245, 158, 11, 0.22)'; // amber-500
+    g.fillStyle = 'rgba(245, 158, 11, 0.2)';
     g.fillRect(x - 4, 0, 8, h);
-    g.fillStyle = '#dc2626'; // red-600
+    g.fillStyle = '#F43F5E';
     g.fillRect(x - 0.5, 0, 1.5, h);
   }
 }
@@ -245,11 +249,11 @@ function LeakTracer({ track }: { track: PitchSubmission }) {
   const entry = ledgerEntry(track.watermarkHexId);
 
   return (
-    <section aria-label="Forensic leak tracer" className="flex gap-6 border-b border-zinc-200 bg-white px-6 py-4">
+    <section aria-label="Forensic leak tracer" className="flex gap-6 border-b border-white/[0.08] bg-zinc-900 px-6 py-5">
       <div className="min-w-0 flex-1">
         <div className="mb-3 flex items-center gap-3">
-          <h2 className="text-sm font-semibold text-zinc-900">Forensic Leak Tracer</h2>
-          <span className="truncate text-xs text-zinc-500">
+          <h2 className="text-sm font-bold text-white">Forensic Leak Tracer</h2>
+          <span className="truncate text-xs text-blue-400">
             {status === 'scanning'
               ? 'Scanning…'
               : status === 'error'
@@ -258,7 +262,7 @@ function LeakTracer({ track }: { track: PitchSubmission }) {
                   ? `${scan.source} · ${fmt(scan.duration)}`
                   : 'Drop a suspect file or run a demo scan'}
           </span>
-          <label className="ml-auto cursor-pointer rounded-md border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 focus-within:outline-2 focus-within:outline-indigo-600">
+          <label className="ml-auto cursor-pointer rounded-full border border-white/15 px-4 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-white/30 hover:text-white focus-within:outline-2 focus-within:outline-[#2563EB]">
             Upload suspect file
             <input type="file" accept="audio/*" className="sr-only" onChange={(e) => scanFile(e.target.files?.[0])} />
           </label>
@@ -266,25 +270,25 @@ function LeakTracer({ track }: { track: PitchSubmission }) {
             type="button"
             disabled={status === 'scanning'}
             onClick={() => void run('Simulated leak', () => renderSimulatedLeak(track))}
-            className="rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
+            className="rounded-full bg-[#2563EB] px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8] disabled:opacity-60"
           >
             Simulate Leak Scan
           </button>
         </div>
         <div onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
           {scan ? (
-            <canvas ref={canvasRef} className="h-28 w-full rounded-md border border-zinc-200" />
+            <canvas ref={canvasRef} className="h-28 w-full rounded-xl border border-white/[0.08]" />
           ) : (
-            <div className="flex h-28 items-center justify-center rounded-md border border-dashed border-zinc-300 bg-zinc-50 text-xs text-zinc-500">
+            <div className="flex h-28 items-center justify-center rounded-xl border border-dashed border-white/15 bg-[#121214] text-xs text-zinc-400">
               Waveform and watermark pulses appear here
             </div>
           )}
         </div>
         {scan && (
-          <div className="mt-1.5 flex justify-between text-[11px] text-zinc-500 tabular-nums">
+          <div className="mt-2 flex justify-between text-[11px] text-zinc-400 tabular-nums">
             <span>0:00</span>
             <span className="flex items-center gap-1.5">
-              <span className="h-2.5 w-0.5 bg-red-600" aria-hidden="true" />
+              <span className="h-2.5 w-0.5 bg-[#F43F5E]" aria-hidden="true" />
               Watermark pulse · {scan.hits.map((t) => t.toFixed(2) + 's').join(' · ') || 'none'}
             </span>
             <span>{fmt(scan.duration)}</span>
@@ -294,32 +298,32 @@ function LeakTracer({ track }: { track: PitchSubmission }) {
 
       <div
         role={traced ? 'alert' : undefined}
-        className={`w-80 shrink-0 rounded-lg border p-4 ${traced ? 'border-red-200 bg-red-50' : scan ? 'border-emerald-200 bg-emerald-50' : 'border-zinc-200 bg-zinc-50'}`}
+        className={`w-80 shrink-0 rounded-xl border p-4 ${traced ? 'border-rose-500/20 bg-rose-500/10' : scan ? 'border-emerald-500/20 bg-emerald-500/10' : 'border-white/[0.08] bg-[#222226]'}`}
       >
         {traced ? (
           <>
-            <p className="text-xs font-semibold tracking-wide text-red-700 uppercase">Leak traced</p>
-            <p className="mt-1 font-mono text-lg font-semibold text-red-800 tabular-nums">{track.watermarkHexId}</p>
+            <p className="text-xs font-semibold tracking-widest text-rose-400 uppercase">Leak traced</p>
+            <p className="mt-1 font-mono text-xl font-bold text-white tabular-nums">{track.watermarkHexId}</p>
             <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
-              <dt className="text-red-700/80">Recipient</dt>
-              <dd className="font-medium text-zinc-900">{entry.recipient}</dd>
-              <dt className="text-red-700/80">Session ID</dt>
-              <dd className="font-mono text-zinc-900 tabular-nums">{entry.sessionId}</dd>
-              <dt className="text-red-700/80">IP address</dt>
-              <dd className="font-mono text-zinc-900 tabular-nums">{entry.ip}</dd>
-              <dt className="text-red-700/80">Pulses</dt>
-              <dd className="text-zinc-900 tabular-nums">{scan.hits.length} detected</dd>
+              <dt className="text-rose-300/80">Recipient</dt>
+              <dd className="font-medium text-zinc-100">{entry.recipient}</dd>
+              <dt className="text-rose-300/80">Session ID</dt>
+              <dd className="font-mono text-zinc-100 tabular-nums">{entry.sessionId}</dd>
+              <dt className="text-rose-300/80">IP address</dt>
+              <dd className="font-mono text-zinc-100 tabular-nums">{entry.ip}</dd>
+              <dt className="text-rose-300/80">Pulses</dt>
+              <dd className="text-zinc-100 tabular-nums">{scan.hits.length} detected</dd>
             </dl>
           </>
         ) : scan ? (
           <>
-            <p className="text-xs font-semibold tracking-wide text-emerald-700 uppercase">No watermark found</p>
-            <p className="mt-1 text-xs text-emerald-800">This file carries no ClearVault pulse, so it can't be tied to an audition copy.</p>
+            <p className="text-xs font-semibold tracking-widest text-emerald-400 uppercase">No watermark found</p>
+            <p className="mt-1 text-xs text-zinc-300">This file carries no ClearVault pulse, so it can't be tied to an audition copy.</p>
           </>
         ) : (
           <>
-            <p className="text-xs font-semibold tracking-wide text-zinc-500 uppercase">Awaiting scan</p>
-            <p className="mt-1 text-xs text-zinc-600">
+            <p className="text-xs font-semibold tracking-widest text-zinc-400 uppercase">Awaiting scan</p>
+            <p className="mt-1 text-xs text-zinc-300">
               Pulses are matched against <span className="font-mono tabular-nums">{track.watermarkHexId}</span>.
             </p>
           </>
@@ -333,7 +337,7 @@ function LeakTracer({ track }: { track: PitchSubmission }) {
 
 export default function AudioEngineAndTracer({ activeTrack, ...rest }: AudioEngineProps) {
   if (!activeTrack) {
-    return <div className="flex h-16 items-center px-6 text-sm text-zinc-500">No track loaded</div>;
+    return <div className="flex h-20 items-center px-6 text-sm text-zinc-400">No track loaded</div>;
   }
   // Remount per track: every audio resource is released by Deck's unmount cleanup.
   return <Deck key={`${activeTrack.id}:${activeTrack.audioUrl ?? ''}`} track={activeTrack} {...rest} />;
@@ -489,12 +493,12 @@ function Deck({
   return (
     <div className="select-none" onContextMenu={isUnlockedMaster ? undefined : (e) => e.preventDefault()}>
       {tracerOpen && <LeakTracer track={track} />}
-      <div className="flex h-16 items-center gap-5 px-6">
+      <div className="flex h-20 items-center gap-5 px-6">
         <button
           type="button"
           onClick={playing ? pause : () => void play()}
           aria-label={playing ? 'Pause' : 'Play'}
-          className="flex size-9 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-white hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+          className="flex size-11 shrink-0 items-center justify-center rounded-full bg-white text-zinc-950 shadow-sm transition hover:scale-105 hover:bg-zinc-200 active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB]"
         >
           <svg viewBox="0 0 16 16" className="size-4" fill="currentColor" aria-hidden="true">
             {playing ? <path d="M4 3h3v10H4zM9 3h3v10H9z" /> : <path d="M5 3l8 5-8 5z" />}
@@ -502,13 +506,13 @@ function Deck({
         </button>
 
         <div className="w-52 min-w-0 shrink-0">
-          <p className="truncate text-sm font-medium text-zinc-900">{track.title}</p>
-          <p className="truncate text-xs text-zinc-500">
+          <p className="truncate text-sm font-bold text-white">{track.title}</p>
+          <p className="truncate text-xs text-blue-400">
             {track.creatorName} · <span className="tabular-nums">{track.bpm} BPM</span> · {track.audioUrl ? 'Master file' : 'Stem synth'}
           </p>
         </div>
 
-        <div className="flex min-w-48 flex-1 items-center gap-3 text-xs text-zinc-500 tabular-nums">
+        <div className="flex min-w-48 flex-1 items-center gap-3 text-xs text-zinc-400 tabular-nums">
           <span className="w-10 text-right">{fmt(position)}</span>
           <input
             type="range"
@@ -519,19 +523,19 @@ function Deck({
             disabled={!duration}
             onChange={(e) => seek(Number(e.target.value))}
             aria-label="Seek"
-            className="h-1 w-full cursor-pointer accent-indigo-600 disabled:cursor-not-allowed"
+            className="h-1 w-full cursor-pointer accent-[#2563EB] [color-scheme:dark] disabled:cursor-not-allowed"
           />
           <span className="w-10">{duration ? fmt(duration) : '--:--'}</span>
         </div>
 
         {isUnlockedMaster ? (
-          <span className="shrink-0 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 font-mono text-[11px] text-emerald-700">
+          <span className="shrink-0 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-3 py-1 font-mono text-[11px] text-emerald-400">
             CLEAN MASTER
           </span>
         ) : (
           <span
             role="status"
-            className={`shrink-0 rounded-md border px-2 py-1 font-mono text-[11px] tabular-nums transition-colors ${pulseHot ? 'border-amber-300 bg-amber-100 text-amber-800' : 'border-amber-200 bg-amber-50 text-amber-700'}`}
+            className={`shrink-0 rounded-full border px-3 py-1 font-mono text-[11px] tabular-nums transition-colors ${pulseHot ? 'border-amber-400/40 bg-amber-500/25 text-amber-200' : 'border-amber-500/20 bg-amber-500/10 text-amber-300'}`}
           >
             WATERMARK PULSE · {track.watermarkHexId} · {(PULSE_EVERY_S - sinceLastPulse).toFixed(1)}s
           </span>
@@ -541,7 +545,7 @@ function Deck({
           type="button"
           onClick={() => setTracerOpen((v) => !v)}
           aria-expanded={tracerOpen}
-          className={`shrink-0 rounded-md border px-3 py-1.5 text-xs font-medium ${tracerOpen ? 'border-indigo-200 bg-indigo-50 text-indigo-700' : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'}`}
+          className={`shrink-0 rounded-full border px-4 py-1.5 text-xs font-medium transition-colors ${tracerOpen ? 'border-[#2563EB] bg-[#2563EB] text-white' : 'border-white/15 text-zinc-200 hover:border-white/30 hover:text-white'}`}
         >
           Leak Tracer
         </button>
@@ -550,31 +554,31 @@ function Deck({
           type="button"
           onClick={onToggleUnlock}
           aria-pressed={isUnlockedMaster}
-          className={`shrink-0 rounded-md px-3 py-1.5 text-xs font-medium ${isUnlockedMaster ? 'border border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-50' : 'bg-indigo-600 text-white hover:bg-indigo-700'}`}
+          className={`shrink-0 rounded-full px-4 py-1.5 text-xs font-semibold transition-colors ${isUnlockedMaster ? 'border border-white/15 text-zinc-200 hover:border-white/30 hover:text-white' : 'bg-white text-zinc-950 hover:bg-zinc-200'}`}
         >
           {isUnlockedMaster ? 'Lock master' : 'Unlock master'}
         </button>
       </div>
 
-      <div className="flex items-center gap-2 border-t border-zinc-200 bg-zinc-50 px-6 py-2" aria-label="Stem inspector">
-        <span className="mr-2 text-[11px] font-medium tracking-wide text-zinc-500 uppercase">Stems</span>
+      <div className="flex items-center gap-2 border-t border-white/[0.08] bg-[#121214] px-6 py-2.5" aria-label="Stem inspector">
+        <span className="mr-2 text-[11px] font-semibold tracking-widest text-zinc-500 uppercase">Stems</span>
         {track.stems.map((s) => (
           <div
             key={s.id}
-            className={`flex items-center gap-2 rounded-md border bg-white py-1 pr-1 pl-2.5 ${audible(s) ? 'border-zinc-200' : 'border-zinc-200 opacity-60'}`}
+            className={`flex items-center gap-2 rounded-full border border-white/[0.08] bg-[#222226] py-1 pr-1 pl-3 transition-opacity ${audible(s) ? '' : 'opacity-50'}`}
           >
             <span
               aria-hidden="true"
-              className={`size-1.5 rounded-full ${s.muted ? 'bg-red-500' : s.solo ? 'bg-amber-500' : audible(s) ? 'bg-emerald-500' : 'bg-zinc-300'}`}
+              className={`size-1.5 rounded-full ${s.muted ? 'bg-rose-400' : s.solo ? 'bg-amber-300' : audible(s) ? 'bg-emerald-400' : 'bg-zinc-600'}`}
             />
-            <span className="text-xs font-medium text-zinc-800">{s.name}</span>
-            <span className="text-[11px] text-zinc-500 tabular-nums">{s.frequencyHz} Hz</span>
+            <span className="text-xs font-semibold text-white">{s.name}</span>
+            <span className="text-[11px] text-zinc-400 tabular-nums">{s.frequencyHz} Hz</span>
             <button
               type="button"
               aria-pressed={s.solo}
               aria-label={`Solo ${s.name}`}
               onClick={() => toggleStem(s.id, 'solo')}
-              className={`size-6 rounded text-[11px] font-semibold ${s.solo ? 'bg-amber-100 text-amber-800 ring-1 ring-amber-300' : 'text-zinc-500 ring-1 ring-zinc-200 hover:bg-zinc-100'}`}
+              className={`size-7 rounded-full text-[11px] font-bold transition-all duration-150 active:scale-90 ${s.solo ? 'bg-amber-300 text-zinc-950' : 'text-zinc-400 ring-1 ring-white/15 hover:bg-white/10 hover:text-white'}`}
             >
               S
             </button>
@@ -583,13 +587,13 @@ function Deck({
               aria-pressed={s.muted}
               aria-label={`Mute ${s.name}`}
               onClick={() => toggleStem(s.id, 'muted')}
-              className={`size-6 rounded text-[11px] font-semibold ${s.muted ? 'bg-red-50 text-red-700 ring-1 ring-red-200' : 'text-zinc-500 ring-1 ring-zinc-200 hover:bg-zinc-100'}`}
+              className={`size-7 rounded-full text-[11px] font-bold transition-all duration-150 active:scale-90 ${s.muted ? 'bg-rose-500 text-white' : 'text-zinc-400 ring-1 ring-white/15 hover:bg-white/10 hover:text-white'}`}
             >
               M
             </button>
           </div>
         ))}
-        {track.audioUrl && <span className="ml-auto text-[11px] text-zinc-500">Stem mix applies to the synth preview only</span>}
+        {track.audioUrl && <span className="ml-auto text-[11px] text-zinc-400">Stem mix applies to the synth preview only</span>}
       </div>
     </div>
   );
