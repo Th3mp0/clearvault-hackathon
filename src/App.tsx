@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { Briefcase, Building2, Disc3, FlaskConical, Mic, Pause, Play, Plus, X } from 'lucide-react';
+import CastingAndProofLab from './components/CastingAndProofLab';
 import DealEscrowAndLegal from './components/DealEscrowAndLegal';
 import AudioEngineAndTracer, { transport } from './components/AudioEngineAndTracer';
 import type { CastingBrief, PitchSubmission, StemTrack, UserRole } from './types';
@@ -313,8 +314,7 @@ export default function App() {
                 <ArtistCastings account={account} castings={castings} tracks={submissions} onSubmitPitch={submitPitch} {...listProps} />
               )
             ) : view === 'casting' ? (
-              // shortcut: CastingAndProofLab now exports only verifyAudioAndComputeProof (no UI yet); mount its UI here once the colleague ships one
-              <div className="p-6 text-zinc-600">Modul Casting &amp; C2PA Proof Lab (Persoana 2)</div>
+              <CastingAndProofLab reviewer={isLabel ? account.name : undefined} />
             ) : (
               <DealEscrowAndLegal
                 activeTrack={activeTrack}
