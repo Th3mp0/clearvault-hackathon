@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Radar, Search, ShieldCheck } from 'lucide-react';
 import type { PitchSubmission } from '../types';
 import { useLang } from '../i18n';
 import SampleForensicsPanel, { useForensicStrings, type AuditEntry, type ForensicRecord } from './SampleForensicsPanel';
 import { bandStemFiles, stemFilesFor } from './AudioEngineAndTracer';
 import { AI_DETECTOR, CLOUD_ADAPTERS, KNOWN_LICENSORS, LOCAL_REFERENCES } from '../services/externalRecognitionAdapter';
-import { LYRICS_REFERENCES, NO_LYRICS, compareLyrics, loadWeights, saveWeights, updateWeights, type LyricsResult } from '../utils/lyricsSimilarity';
+import { LYRICS_REFERENCES, NO_LYRICS, compareLyrics, loadWeights, saveWeights, sharedSpans, updateWeights, type LyricsResult } from '../utils/lyricsSimilarity';
 import { osintLookup, type OsintReport } from '../services/lyricsOsint';
 import { SHOWCASE_ID, SHOWCASE_LYRICS } from '../utils/showcaseCase';
 import { analyzeVocalPresence, type VocalPresence } from '../utils/vocalPresence';
@@ -43,6 +43,16 @@ const L = {
     check: 'Verifică versurile',
     base: (n: number) => `Bază de referință offline: ${n} texte`,
     closest: 'Cea mai apropiată referință',
+    noRef: (p: string) => `Referință internă apropiată: Niciuna (${p} suprapunere lexicală în catalogul intern — folosește Tool 3 pentru căutare globală)`,
+    toGlobal: 'Caută aceste versuri în baza globală (Tool 3 / LRCLIB) →',
+    partial: 'Suprapunere lexicală parțială · Review recomandat',
+    shared: 'Doar cuvintele comune cu referința (evidențiate):',
+    aligned: 'Pasaje aliniate (sursă vs. text verificat):',
+    src: 'Sursă',
+    checked: 'Verificat',
+    verify: 'Verificare externă:',
+    lrclibOn: (n: number) => `LRCLIB (API public): ${n} piese cu versuri care se suprapun`,
+    lrclibOff: 'LRCLIB indisponibil',
     score: 'Similaritate',
     stanza: (n: number) => `strofa ${n}`,
     empty: 'Lipește un text pentru verificare.',
@@ -94,6 +104,16 @@ const L = {
     check: 'Check lyrics',
     base: (n: number) => `Offline reference base: ${n} texts`,
     closest: 'Closest reference',
+    noRef: (p: string) => `Closest internal reference: None (${p} lexical overlap in internal catalog — use Tool 3 for global lookup)`,
+    toGlobal: 'Search these lyrics in global DB (Tool 3 / LRCLIB) →',
+    partial: 'Partial lexical overlap · Review recommended',
+    shared: 'Only the words shared with the reference (highlighted):',
+    aligned: 'Aligned passages (source vs. checked text):',
+    src: 'Source',
+    checked: 'Checked',
+    verify: 'External check:',
+    lrclibOn: (n: number) => `LRCLIB (public API): ${n} tracks with overlapping lyrics`,
+    lrclibOff: 'LRCLIB unavailable',
     score: 'Similarity',
     stanza: (n: number) => `stanza ${n}`,
     empty: 'Paste a text to check.',
@@ -223,6 +243,7 @@ export default function PlagiarismForensicsLab({
   const [lyrics, setLyrics] = useState<LyricsResult | null>(null);
   const [weights, setWeights] = useState(loadWeights);
   const [osint, setOsint] = useState<OsintReport | 'busy' | null>(null);
+  const tool3 = useRef<HTMLElement>(null);
   const [lookup, setLookup] = useState<{ mode: 'demo' | 'live'; state: 'busy' | 'done' | 'error'; rows: WebSource[] } | null>(null);
   const demoRows = useMemo(() => (track ? demoSources(track, record, lyrics, t.stanza) : []), [track, record, lyrics, t]);
 
@@ -245,6 +266,11 @@ export default function PlagiarismForensicsLab({
     if (!text.trim()) return;
     setOsint('busy');
     setOsint(await osintLookup({ text, artist: track.creatorName, title: track.title }));
+  };
+  // Tool 2 found nothing internally: hand the same text to Tool 3's global lyric lookup (LRCLIB + lyrics.ovh).
+  const searchGlobal = () => {
+    tool3.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    void runOsint();
   };
   const runLookup = async () => {
     setLookup({ mode: 'live', state: 'busy', rows: [] });
@@ -296,6 +322,7 @@ export default function PlagiarismForensicsLab({
     osint && osint !== 'busy'
       ? [
           ...osint.candidates.map((c) => ({ url: c.url, title: `${c.title} — ${c.artist} (lyrics.ovh)`, section: '—', score: c.confidence, kind: 'OSINT' as const })),
+          ...(osint.lrclib ?? []).map((m) => ({ url: m.url, title: `${m.title} — ${m.artist} (LRCLIB)`, section: m.stanza ? t.stanza(m.stanza) : '—', score: m.score, kind: 'Lyrics Match' as const })),
           ...osint.dorks.map((d) => ({ url: d.url, title: d.site === 'web' ? 'Web' : d.site, section: t.phrase, score: null, kind: 'OSINT' as const })),
         ]
       : [];
@@ -446,24 +473,80 @@ export default function PlagiarismForensicsLab({
               </div>
             )}
             <p className="text-[11px] text-zinc-500 tabular-nums">{t.learned(`SW ${weights.sw.toFixed(2)} · TF ${weights.lex.toFixed(2)} · cadence ${weights.cadence.toFixed(2)} · θ ${weights.threshold.toFixed(2)}`)}</p>
-            <p className="text-xs text-zinc-400">
-              {t.closest}: <span className="text-zinc-200">{lyrics.reference ? `${lyrics.reference.title} — ${lyrics.reference.author} (${lyrics.reference.id})` : fs.none}</span>
-            </p>
-            <ol className="space-y-1">
-              {lyrics.lines.map((l, i) => (
-                <li key={i} className={`flex flex-wrap items-baseline justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs ${tone(l.score)}`}>
-                  <span className="break-words">{l.line}</span>
-                  <span className="shrink-0 text-[11px] text-zinc-400 tabular-nums">
-                    {t.stanza(l.stanza)} · {pct(l.score)}
-                  </span>
-                </li>
-              ))}
-            </ol>
+            {lyrics.verdict !== 'INVALID' && !lyrics.reference && (
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-xs text-zinc-300 tabular-nums">{t.noRef(pct(lyrics.lexical))}</p>
+                <button type="button" onClick={searchGlobal} className="rounded-full border border-white/[0.08] px-3 py-1 text-xs text-zinc-200 transition-colors hover:border-[#2563EB] hover:text-white">
+                  {t.toGlobal}
+                </button>
+              </div>
+            )}
+            {lyrics.reference && (
+              <>
+                <p className="text-xs text-zinc-400">
+                  {t.closest}: <span className="text-zinc-200">{`${lyrics.reference.title} — ${lyrics.reference.author} (${lyrics.reference.id})`}</span>
+                  {lyrics.tier === 'partial' && <span className="ml-2 rounded-full border border-amber-500/30 px-2 py-0.5 text-[11px] text-amber-300">{t.partial}</span>}
+                </p>
+                {lyrics.tier === 'partial' ? (
+                  <>
+                    <p className="text-[11px] text-zinc-500">{t.shared}</p>
+                    <ol className="space-y-1">
+                      {lyrics.lines
+                        .map((l) => ({ l, spans: sharedSpans(l.line, lyrics.reference?.text ?? '') }))
+                        .filter(({ spans }) => spans.some((x) => x.hit))
+                        .map(({ l, spans }, i) => (
+                          <li key={i} className="flex flex-wrap items-baseline justify-between gap-2 rounded-lg border border-white/[0.08] bg-[#121214] px-2.5 py-1.5 text-xs text-zinc-500">
+                            <span className="break-words">
+                              {spans.map((x, j) => (x.hit ? <mark key={j} className="rounded bg-[#2563EB]/25 px-0.5 text-blue-100">{x.text}</mark> : x.text))}
+                            </span>
+                            <span className="shrink-0 text-[11px] tabular-nums">{t.stanza(l.stanza)}</span>
+                          </li>
+                        ))}
+                    </ol>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-[11px] text-zinc-500">{t.aligned}</p>
+                    <ol className="space-y-1.5">
+                      {lyrics.lines
+                        .filter((l) => l.refLine && l.score >= 0.5)
+                        .map((l, i) => (
+                          <li key={i} className={`rounded-lg border px-2.5 py-1.5 text-xs ${tone(l.score)}`}>
+                            <p className="flex flex-wrap items-baseline justify-between gap-2">
+                              <span className="break-words">
+                                <span className="text-zinc-500">{t.src}: </span>
+                                {l.refLine}
+                              </span>
+                              <span className="shrink-0 text-[11px] text-zinc-400 tabular-nums">
+                                {t.stanza(l.stanza)} · {pct(l.score)}
+                              </span>
+                            </p>
+                            <p className="mt-0.5 break-words">
+                              <span className="text-zinc-500">{t.checked}: </span>
+                              {sharedSpans(l.line, l.refLine ?? '').map((x, j) => (x.hit ? <mark key={j} className="rounded bg-rose-500/25 px-0.5 text-rose-100">{x.text}</mark> : x.text))}
+                            </p>
+                          </li>
+                        ))}
+                    </ol>
+                    <p className="text-[11px] text-zinc-500">
+                      {t.verify}{' '}
+                      <a href={`https://genius.com/search?q=${encodeURIComponent(`${lyrics.reference.title} ${lyrics.reference.author}`)}`} target="_blank" rel="noreferrer noopener" className="text-blue-300 hover:text-blue-200">
+                        Genius
+                      </a>{' '}
+                      ·{' '}
+                      <a href={`https://lrclib.net/api/search?q=${encodeURIComponent(lyrics.reference.title)}`} target="_blank" rel="noreferrer noopener" className="text-blue-300 hover:text-blue-200">
+                        LRCLIB
+                      </a>
+                    </p>
+                  </>
+                )}
+              </>
+            )}
           </div>
         )}
       </section>
 
-      <section aria-label={t.t3} className={CARD}>
+      <section ref={tool3} aria-label={t.t3} className={`${CARD} scroll-mt-4`}>
         <div className="flex flex-wrap items-start justify-between gap-3">
           <h3 className="text-sm font-semibold text-white">{t.t3}</h3>
           <span className={`rounded-full border px-2.5 py-0.5 text-[11px] ${EXTERNAL ? 'border-emerald-500/25 text-emerald-300' : 'border-amber-500/25 text-amber-300'}`}>
@@ -516,7 +599,8 @@ export default function PlagiarismForensicsLab({
         {lookup?.mode === 'demo' && <p className="mt-3 rounded-full border border-amber-500/25 bg-amber-500/10 px-3 py-1 text-[11px] text-amber-200">{t.demo}</p>}
         {lookup?.state === 'error' && <p className="mt-3 text-xs text-rose-300">{t.failed}</p>}
         {osint && <p className="mt-2 text-[11px] text-zinc-400 tabular-nums">{osint === 'busy' ? t.busy : osint.status === 'online' ? t.osintOn(osint.ms) : t.osintOff}</p>}
-        {(lookup?.state === 'done' || catalogRows.length > 0) &&
+        {osint && osint !== 'busy' && <p role="status" className="mt-1 text-[11px] text-zinc-400 tabular-nums">{osint.lrclib ? t.lrclibOn(osint.lrclib.length) : t.lrclibOff}</p>}
+        {(lookup?.state === 'done' || catalogRows.length > 0 || (osint && osint !== 'busy')) &&
           (rows.length === 0 ? (
             <p className="mt-3 text-xs text-zinc-500">{t.noSources}</p>
           ) : (

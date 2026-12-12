@@ -10,8 +10,12 @@ export type LineMatch = { line: string; stanza: number; score: number; refLine: 
 export type LyricsVerdict = 'CLEARED' | 'ADVISORY' | 'FLAGGED' | 'INVALID';
 export type LyricsWeights = { sw: number; lex: number; cadence: number; threshold: number };
 export type AiStylometry = { burstiness: number; cliches: string[]; aabb: number; score: number; humanReviewRequired: boolean };
+/** none: no real word overlap, so no reference is named; partial: some shared words; high: copied or flagged. */
+export type LexicalTier = 'none' | 'partial' | 'high';
 export type LyricsResult = {
   verdict: LyricsVerdict;
+  tier: LexicalTier;
+  lexical: number; // lexicalOverlapScore = mean(sw, jaccard, lex): word evidence only, no cadence
   message: string | null; // validation message for INVALID input
   reference: LyricsReference | null;
   matchedStanza: number | null;
@@ -27,8 +31,14 @@ export type LyricsResult = {
 };
 
 export const DEFAULT_WEIGHTS: LyricsWeights = { sw: 0.45, lex: 0.3, cadence: 0.25, threshold: 0.6 };
-export const COPY_AT = 0.75; // Smith-Waterman similarity of a stanza that counts as copied regardless of weights
 const ADVISORY_AT = 0.4;
+// Lexical tiers (Tool 2): below every partial floor the internal catalogue holds nothing worth naming; a stanza at
+// SW_HIGH or more is copied regardless of weights.
+const SW_PARTIAL = 0.25;
+const SW_HIGH = 0.5;
+const JACCARD_PARTIAL = 0.15;
+const COSINE_PARTIAL = 0.2;
+const LEXICAL_MIN = 0.25;
 const MIN_TOKENS = 4;
 
 export const normalizeWords = (s: string) =>
@@ -172,17 +182,20 @@ const blend = (w: LyricsWeights, f: { sw: number; lex: number; cadence: number }
 export function compareLyrics(text: string, refs: LyricsReference[], weights: LyricsWeights = DEFAULT_WEIGHTS): LyricsResult {
   const words = normalizeWords(text ?? '');
   const ai = aiStylometry(text ?? '');
-  const base = { reference: null, matchedStanza: null, sw: 0, lex: 0, cadence: 0, score: 0, jaccard: 0, containment: 0, cosine: 0, ai, lines: [] };
+  const base = { reference: null, matchedStanza: null, sw: 0, lex: 0, cadence: 0, score: 0, jaccard: 0, containment: 0, cosine: 0, lexical: 0, tier: 'none' as const, ai, lines: [] };
   if (words.length < MIN_TOKENS)
     return { ...base, verdict: 'INVALID', message: words.length ? `Text too short: ${words.length} word(s), at least ${MIN_TOKENS} needed.` : 'No lyrics to analyse.' };
 
   const mine = stanzasOf(text);
-  let best: Omit<LyricsResult, 'verdict' | 'message' | 'ai' | 'lines' | 'jaccard' | 'containment' | 'cosine'> & { refStanza: Stanza | null } = { ...base, refStanza: null };
+  let best: Omit<LyricsResult, 'verdict' | 'message' | 'ai' | 'lines' | 'jaccard' | 'containment' | 'cosine' | 'lexical' | 'tier'> & { refStanza: Stanza | null } = { ...base, refStanza: null };
   for (const ref of refs) {
     for (const rs of stanzasOf(ref.text)) {
       for (const st of mine) {
         if (st.words.length < MIN_TOKENS) continue;
-        const f = { sw: smithWaterman(st.words, rs.words), lex: cosineTf(content(st.words), content(rs.words)), cadence: cadence(st.lines, rs.lines) };
+        const sw = smithWaterman(st.words, rs.words);
+        const lex = cosineTf(content(st.words), content(rs.words));
+        // Cadence only reinforces shared words: a syllable count alone must never pick a reference.
+        const f = { sw, lex, cadence: sw >= SW_PARTIAL || lex >= COSINE_PARTIAL ? cadence(st.lines, rs.lines) : 0 };
         const score = blend(weights, f);
         if (score > best.score) best = { reference: ref, matchedStanza: st.n, ...f, score, refStanza: rs };
       }
@@ -203,11 +216,32 @@ export function compareLyrics(text: string, refs: LyricsReference[], weights: Ly
       return { line, stanza: st.n, score, refLine };
     }),
   );
-  const copied = best.sw >= COPY_AT;
-  const verdict: LyricsVerdict = copied || best.score >= weights.threshold ? 'FLAGGED' : best.score >= ADVISORY_AT || ai.humanReviewRequired ? 'ADVISORY' : 'CLEARED';
+  const jac = jaccard(sh, rsh);
+  const lexical = (best.sw + jac + best.lex) / 3;
+  const tier: LexicalTier =
+    best.sw >= SW_HIGH || (best.score >= weights.threshold && lexical >= LEXICAL_MIN) ? 'high' : best.sw >= SW_PARTIAL || jac >= JACCARD_PARTIAL || best.lex >= COSINE_PARTIAL ? 'partial' : 'none';
+  const metrics = { jaccard: jac, containment: containment(sh, rsh), cosine: cosineTf(words, refWords), lexical, tier, ai, message: null };
+  // No lexical overlap: no reference, no aligned lines, and a verdict only the AI stylometry can raise.
+  if (tier === 'none')
+    return { ...base, ...metrics, sw: best.sw, lex: best.lex, verdict: ai.humanReviewRequired ? 'ADVISORY' : 'CLEARED', lines: lines.map((l) => ({ ...l, score: 0, refLine: null })) };
+  const verdict: LyricsVerdict = tier === 'high' ? 'FLAGGED' : best.score >= ADVISORY_AT || ai.humanReviewRequired ? 'ADVISORY' : 'CLEARED';
   const { refStanza: _drop, ...rest } = best;
   void _drop;
-  return { ...rest, verdict, message: null, jaccard: jaccard(sh, rsh), containment: containment(sh, rsh), cosine: cosineTf(words, refWords), ai, lines };
+  return { ...rest, ...metrics, verdict, lines };
+}
+
+/** A line split into its words, each marked when the reference shares it: a content word, or a two-word phrase with one. */
+export function sharedSpans(line: string, refText: string) {
+  const ref = normalizeWords(refText);
+  const words = new Set(content(ref));
+  const pairs = new Set(ref.slice(1).flatMap((w, i) => (STOPWORDS.has(w) && STOPWORDS.has(ref[i]) ? [] : [`${ref[i]} ${w}`])));
+  const toks = line.trim().split(/(\s+)/);
+  const norm = toks.map((t) => normalizeWords(t).join(''));
+  return toks.map((text, i) => {
+    const n = norm[i];
+    const hit = !!n && (words.has(n) || (!!norm[i - 2] && pairs.has(`${norm[i - 2]} ${n}`)) || (!!norm[i + 2] && pairs.has(`${n} ${norm[i + 2]}`)));
+    return { text, hit };
+  });
 }
 
 // ---- Human-in-the-loop calibration --------------------------------------------------------------

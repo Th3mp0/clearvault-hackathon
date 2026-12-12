@@ -4,7 +4,7 @@ import AudioEngineAndTracer, { registerStemFiles, transport, type WatermarkPrefs
 import type { AudioVerificationResult } from './components/ProofLab/interfaces';
 import type { CastingBrief, PitchSubmission, StemTrack, UserRole } from './types';
 import { setLang, useLang } from './i18n';
-import SampleForensicsPanel, { DecisionControls, clearanceStatus, useForensicStrings, type AuditEntry, type ForensicRecord } from './components/SampleForensicsPanel';
+import { DecisionControls, clearanceStatus, useForensicStrings, type AuditEntry, type ForensicRecord } from './components/SampleForensicsPanel';
 import type { SampleClearanceAnnex } from './utils/clearanceAnnexPdf';
 import { SHOWCASE_AUDIO, SHOWCASE_FALLBACK_AUDIO, SHOWCASE_ID, showcaseSubmission } from './utils/showcaseCase';
 
@@ -133,7 +133,7 @@ const EXTRA = {
     match: (m: number | null, c: Clearance, stems: number, daw = false) =>
       c === 'quarantine'
         ? 'Carantină AI · suspiciune de clonare vocală'
-        : `${m === null ? '' : `${m}% potrivire brief · `}${c === 'verified' ? `C2PA verificat + ${stems} stem-uri gata` : c === 'proof' ? `Proof verificat (fără C2PA) + ${stems} stem-uri` : daw ? 'Necesită review · rulează Proof Lab pe pachet' : 'Necesită review · lipsește dovada DAW'}`,
+        : `${m === null ? '' : `${m}% potrivire brief · `}${c === 'verified' ? `C2PA verificat + ${stems} stem-uri gata` : c === 'proof' ? `Proof verificat (fără C2PA) + ${stems} stem-uri` : daw ? 'Necesită review · rulează verificarea pe pachet' : 'Necesită review · lipsește dovada DAW'}`,
     approve: 'Aprobă',
     quarantine: 'Carantină',
     approved: (t: string) => `„${t}” aprobat`,
@@ -144,7 +144,7 @@ const EXTRA = {
     demoControls: 'Demo',
     loadDemo: 'Încarcă scenariul demo complet',
     tourTitle: 'Tur ghidat · 60 de secunde',
-    tourSteps: ['Scanează mood-urile și ascultă stem-urile', 'Verifică autoratul uman', 'Echilibrează split-urile și sigilează escrow-ul'],
+    tourSteps: ['Scanează mood-urile și ascultă stem-urile', 'Detectează sample-urile în IP Lab', 'Echilibrează split-urile și sigilează escrow-ul'],
     tourGo: 'Deschide',
     tourDone: 'Închide turul',
     quarantineBelow: 'Necesită review sub scorul de autorat uman',
@@ -222,7 +222,7 @@ const EXTRA = {
     match: (m: number | null, c: Clearance, stems: number, daw = false) =>
       c === 'quarantine'
         ? 'AI quarantined · voice-clone suspicion'
-        : `${m === null ? '' : `${m}% brief match · `}${c === 'verified' ? `C2PA verified + ${stems} stems ready` : c === 'proof' ? `Proof verified (no C2PA) + ${stems} stems` : daw ? 'Needs review · run Proof Lab on the package' : 'Needs review · missing DAW proof'}`,
+        : `${m === null ? '' : `${m}% brief match · `}${c === 'verified' ? `C2PA verified + ${stems} stems ready` : c === 'proof' ? `Proof verified (no C2PA) + ${stems} stems` : daw ? 'Needs review · run the checks on the package' : 'Needs review · missing DAW proof'}`,
     approve: 'Approve',
     quarantine: 'Quarantine',
     approved: (t: string) => `“${t}” approved`,
@@ -233,7 +233,7 @@ const EXTRA = {
     demoControls: 'Demo',
     loadDemo: 'Load full demo scenario',
     tourTitle: 'Guided tour · 60 seconds',
-    tourSteps: ['Scan moods & audition stems', 'Verify human authorship', 'Balance splits & seal escrow'],
+    tourSteps: ['Scan moods & audition stems', 'Detect samples in the IP Lab', 'Balance splits & seal escrow'],
     tourGo: 'Open',
     tourDone: 'End tour',
     quarantineBelow: 'Needs review below human authorship score',
@@ -340,7 +340,8 @@ const ROLE_CARDS = [
 
 const NAV = [
   { id: 'catalog', icon: Disc3, label: { LABEL_AR: 'navCatalogLabel', CREATOR_B2B: 'navCatalogArtist' } },
-  { id: 'casting', icon: FlaskConical, label: { LABEL_AR: 'navLabLabel', CREATOR_B2B: 'navLabArtist' } },
+  // Artist-only: labels audit samples in the IP Lab's Tool 1 instead.
+  { id: 'casting', icon: FlaskConical, label: { LABEL_AR: 'navLabArtist', CREATOR_B2B: 'navLabArtist' } },
   { id: 'ip', icon: Radar, label: { LABEL_AR: 'navIp', CREATOR_B2B: 'navIp' } },
   { id: 'deals', icon: Briefcase, label: { LABEL_AR: 'navDealsLabel', CREATOR_B2B: 'navDealsArtist' } },
 ] as const;
@@ -597,7 +598,7 @@ export default function App() {
     const s = load<Pick<Account, 'name' | 'role'> | null>(KEYS.session, null);
     return (s && accounts.find((a) => sameAccount(a, s))) ?? null;
   });
-  const [view, setView] = useState<View>('catalog');
+  const [rawView, setView] = useState<View>('catalog');
   const [castings, setCastings] = useState(() => load(KEYS.castings, SEED_CASTINGS));
   const [submissions, setSubmissions] = useState(() => load(KEYS.submissions, SEED));
   const [activeId, setActiveId] = useState<string | null>(() => submissions[0]?.id ?? null);
@@ -670,12 +671,12 @@ export default function App() {
     setTour(0);
     setToast(x.demoLoaded);
   };
-  // Forensics demos: the label account lands in the Proof Lab on a track whose stems are bundled.
+  // Forensics demos: the label account lands in the IP Lab on a track whose stems are bundled.
   const loadForensicsDemo = (flagged: boolean) => {
     loadDemo();
     setTour(null);
     setActiveId(flagged ? 'sub-004' : 'sub-001');
-    setView('casting');
+    setView('ip');
     setToast(flagged ? x.flaggedLoaded : x.cleanLoaded);
   };
   const triage = (pitchId: string, action: 'approve' | 'quarantine', reason?: string) => {
@@ -824,6 +825,9 @@ export default function App() {
   }
 
   const isLabel = account.role === 'LABEL_AR';
+  // Labels have no Proof of Human Authorship tab: any route there (inbox, row actions, account switch) lands in the IP Lab.
+  const view: View = isLabel && rawView === 'casting' ? 'ip' : rawView;
+  const nav = isLabel ? NAV.filter((n) => n.id !== 'casting') : NAV;
   const listProps = { activeId, onSelect: selectTrack, onOpen: openModule };
   // Artists only hear about their own pitches; labels see the whole vault.
   const myEvents = isLabel ? events : events.filter((e) => e.who === account.name);
@@ -846,7 +850,7 @@ export default function App() {
           </div>
 
           <nav className="space-y-1 px-3" aria-label="Modules">
-            {NAV.map(({ id, label, icon: Icon }, i) => (
+            {nav.map(({ id, label, icon: Icon }, i) => (
               <button
                 key={id}
                 type="button"
@@ -945,7 +949,7 @@ export default function App() {
                     setView('catalog');
                     selectTrack(target);
                     transport.request(target, { toggle: true });
-                  } else openModule(target, i === 1 ? 'casting' : 'deals');
+                  } else openModule(target, i === 1 ? 'ip' : 'deals');
                 }}
                 onClose={() => setTour(null)}
               />
@@ -989,20 +993,6 @@ export default function App() {
               <ModuleBoundary key={`${view}-${activeTrack?.id ?? ''}`}>
               <Suspense fallback={<ModuleFallback />}>
                 {view === 'casting' ? (
-              <>
-              {isLabel && activeTrack && (
-                <SampleForensicsPanel
-                  key={`forensics-${activeTrack.id}`}
-                  track={activeTrack}
-                  record={forensics[activeTrack.id]}
-                  audit={audit[activeTrack.id] ?? []}
-                  onResult={onForensicResult}
-                  onDecide={(action, reason) => triage(activeTrack.id, action === 'approve' ? 'approve' : 'quarantine', reason)}
-                  onSendToEscrow={sendToEscrow}
-                />
-              )}
-              {/* Label sees only Sample Forensics & Clearance; Artist only Proof of Human Authorship. */}
-              {!isLabel && (
               <CastingAndProofLab
                 key={activeTrack?.id}
                 track={activeTrack}
@@ -1010,8 +1000,6 @@ export default function App() {
                 onResult={onProofResult}
                 onSendToEscrow={sendToEscrow}
               />
-              )}
-              </>
             ) : view === 'ip' ? (
               <>
               {isLabel && <ShowcaseCase track={activeTrack} onLoad={() => void loadShowcase()} />}
@@ -2291,7 +2279,7 @@ function LabelCatalog({
         briefs={castings}
         compact={prefs.layout === 'compact'}
         actions={[
-          { label: t.openProofLab, view: 'casting' },
+          { label: t.navIp, view: 'ip' },
           { label: t.openEscrow, view: 'deals' },
         ]}
         empty={brief ? t.noMatchBrief(brief.title, t[filter.label]) : t.noMatch(t[filter.label])}
