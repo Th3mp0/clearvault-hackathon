@@ -20,6 +20,13 @@ type Synth = {
   t0: number;
 };
 
+// Studio shortcuts: digit N solos (Shift: mutes) the Nth stem in this order.
+const KEY_STEMS: StemTrack['name'][] = ['Drums', 'Bass', 'Vocals', 'Synth'];
+const KBD = 'rounded border border-white/10 bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400';
+// Typing fields keep their keys; an open dialog owns Space/Enter for its own buttons.
+const ownsKeys = (t: EventTarget | null) =>
+  t instanceof HTMLElement && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName) || t.closest('dialog') !== null);
+
 const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
 const isAudible = (stems: StemTrack[]) => {
@@ -333,6 +340,37 @@ function LeakTracer({ track }: { track: PitchSubmission }) {
   );
 }
 
+// ---- Transport bridge -------------------------------------------------------
+// One footer player per app: other views read its state and send play/seek requests here,
+// without widening AudioEngineProps or re-rendering the whole app on every frame.
+
+type TransportState = { trackId: string | null; playing: boolean; position: number; duration: number };
+type PlaybackRequest = { at?: number; toggle?: boolean };
+
+const IDLE: TransportState = { trackId: null, playing: false, position: 0, duration: 0 };
+let transportState = IDLE;
+const listeners = new Set<() => void>();
+let deckHandle: { trackId: string; run: (req: PlaybackRequest) => void } | null = null;
+let pendingRequest: (PlaybackRequest & { trackId: string }) | null = null;
+
+const publish = (next: TransportState) => {
+  transportState = next;
+  for (const l of listeners) l();
+};
+
+export const transport = {
+  subscribe(listener: () => void) {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  },
+  getSnapshot: () => transportState,
+  /** `at` is a 0–1 fraction of the track; the request waits for the deck if the track is still mounting. */
+  request(trackId: string, req: PlaybackRequest) {
+    if (deckHandle?.trackId === trackId) deckHandle.run(req);
+    else pendingRequest = { trackId, ...req };
+  },
+};
+
 // ---- Studio player ---------------------------------------------------------
 
 export default function AudioEngineAndTracer({ activeTrack, ...rest }: AudioEngineProps) {
@@ -480,12 +518,54 @@ function Deck({
     else clockRef.current.offset = t;
   };
 
+  // Expose this deck to the transport bridge; re-registered each render so `run` sees fresh state.
+  useEffect(() => {
+    const run = ({ at, toggle }: PlaybackRequest) => {
+      if (at !== undefined && duration) seek(Math.min(Math.max(at, 0), 1) * duration);
+      if (toggle && playing) pause();
+      else if (!playing) void play();
+    };
+    deckHandle = { trackId: track.id, run };
+    // Deferred so a StrictMode mount/unmount/mount cycle can't consume the request on a deck that is torn down.
+    const timer = window.setTimeout(() => {
+      if (pendingRequest?.trackId !== track.id) return;
+      const { at, toggle } = pendingRequest;
+      pendingRequest = null;
+      run({ at, toggle });
+    });
+    return () => {
+      window.clearTimeout(timer);
+      if (deckHandle?.run === run) deckHandle = null;
+    };
+  });
+
+  useEffect(() => publish({ trackId: track.id, playing, position, duration }), [track.id, playing, position, duration]);
+  useEffect(() => () => publish(IDLE), []);
+
   const toggleStem = (stemId: string, key: 'muted' | 'solo') =>
     onUpdateStems(
       track.id,
       track.stems.map((s) => (s.id === stemId ? { ...s, [key]: !s[key] } : s)),
     );
   const audible = isAudible(track.stems);
+
+  // Re-bound each render so the handler sees the current play state and stems.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || ownsKeys(e.target)) return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (playing) pause();
+        else void play();
+        return;
+      }
+      const digit = /^Digit([1-4])$/.exec(e.code);
+      const stem = digit && track.stems.find((s) => s.name === KEY_STEMS[Number(digit[1]) - 1]);
+      if (stem) toggleStem(stem.id, e.shiftKey ? 'muted' : 'solo');
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
 
   const sinceLastPulse = position % PULSE_EVERY_S;
   const pulseHot = playing && sinceLastPulse < 0.3;
@@ -498,12 +578,16 @@ function Deck({
           type="button"
           onClick={playing ? pause : () => void play()}
           aria-label={playing ? 'Pause' : 'Play'}
-          className="flex size-11 shrink-0 items-center justify-center rounded-full bg-white text-zinc-950 shadow-sm transition hover:scale-105 hover:bg-zinc-200 active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB]"
+          aria-keyshortcuts="Space"
+          className="-mr-2 flex size-11 shrink-0 items-center justify-center rounded-full bg-white text-zinc-950 shadow-sm transition hover:scale-105 hover:bg-zinc-200 active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB]"
         >
           <svg viewBox="0 0 16 16" className="size-4" fill="currentColor" aria-hidden="true">
             {playing ? <path d="M4 3h3v10H4zM9 3h3v10H9z" /> : <path d="M5 3l8 5-8 5z" />}
           </svg>
         </button>
+        <kbd aria-hidden="true" className={KBD}>
+          Space
+        </kbd>
 
         <div className="w-52 min-w-0 shrink-0">
           <p className="truncate text-sm font-bold text-white">{track.title}</p>
@@ -562,37 +646,47 @@ function Deck({
 
       <div className="flex flex-wrap items-center gap-2 border-t border-white/[0.08] bg-[#121214] px-6 py-2.5" aria-label="Stem inspector">
         <span className="mr-2 text-[11px] font-semibold tracking-widest text-zinc-500 uppercase">Stems</span>
-        {track.stems.map((s) => (
-          <div
-            key={s.id}
-            className={`flex items-center gap-2 rounded-full border border-white/[0.08] bg-[#222226] py-1 pr-1 pl-3 transition-opacity ${audible(s) ? '' : 'opacity-50'}`}
-          >
-            <span
-              aria-hidden="true"
-              className={`size-1.5 rounded-full ${s.muted ? 'bg-rose-400' : s.solo ? 'bg-amber-300' : audible(s) ? 'bg-emerald-400' : 'bg-zinc-600'}`}
-            />
-            <span className="text-xs font-semibold text-white">{s.name}</span>
-            <span className="text-[11px] text-zinc-400 tabular-nums">{s.frequencyHz} Hz</span>
-            <button
-              type="button"
-              aria-pressed={s.solo}
-              aria-label={`Solo ${s.name}`}
-              onClick={() => toggleStem(s.id, 'solo')}
-              className={`size-7 rounded-full text-[11px] font-bold transition-all duration-150 active:scale-90 ${s.solo ? 'bg-amber-300 text-zinc-950' : 'text-zinc-400 ring-1 ring-white/15 hover:bg-white/10 hover:text-white'}`}
+        {track.stems.map((s) => {
+          const key = KEY_STEMS.indexOf(s.name) + 1;
+          return (
+            <div
+              key={s.id}
+              className={`flex items-center gap-2 rounded-full border border-white/[0.08] bg-[#222226] py-1 pr-1 pl-2 transition-opacity ${audible(s) ? '' : 'opacity-50'}`}
             >
-              S
-            </button>
-            <button
-              type="button"
-              aria-pressed={s.muted}
-              aria-label={`Mute ${s.name}`}
-              onClick={() => toggleStem(s.id, 'muted')}
-              className={`size-7 rounded-full text-[11px] font-bold transition-all duration-150 active:scale-90 ${s.muted ? 'bg-rose-500 text-white' : 'text-zinc-400 ring-1 ring-white/15 hover:bg-white/10 hover:text-white'}`}
-            >
-              M
-            </button>
-          </div>
-        ))}
+              <kbd aria-hidden="true" className={KBD}>
+                {key}
+              </kbd>
+              <span
+                aria-hidden="true"
+                className={`size-1.5 rounded-full ${s.muted ? 'bg-rose-400' : s.solo ? 'bg-amber-300' : audible(s) ? 'bg-emerald-400' : 'bg-zinc-600'}`}
+              />
+              <span className="text-xs font-semibold text-white">{s.name}</span>
+              <span className="text-[11px] text-zinc-400 tabular-nums">{s.frequencyHz} Hz</span>
+              <button
+                type="button"
+                aria-pressed={s.solo}
+                aria-label={`Solo ${s.name}`}
+                aria-keyshortcuts={String(key)}
+                title={`Solo (${key})`}
+                onClick={() => toggleStem(s.id, 'solo')}
+                className={`size-7 rounded-full text-[11px] font-bold transition-all duration-150 active:scale-90 ${s.solo ? 'bg-amber-300 text-zinc-950' : 'text-zinc-400 ring-1 ring-white/15 hover:bg-white/10 hover:text-white'}`}
+              >
+                S
+              </button>
+              <button
+                type="button"
+                aria-pressed={s.muted}
+                aria-label={`Mute ${s.name}`}
+                aria-keyshortcuts={`Shift+${key}`}
+                title={`Mute (Shift+${key})`}
+                onClick={() => toggleStem(s.id, 'muted')}
+                className={`size-7 rounded-full text-[11px] font-bold transition-all duration-150 active:scale-90 ${s.muted ? 'bg-rose-500 text-white' : 'text-zinc-400 ring-1 ring-white/15 hover:bg-white/10 hover:text-white'}`}
+              >
+                M
+              </button>
+            </div>
+          );
+        })}
         {track.audioUrl && <span className="ml-auto text-[11px] text-zinc-400">Stem mix applies to the synth preview only</span>}
       </div>
     </div>
