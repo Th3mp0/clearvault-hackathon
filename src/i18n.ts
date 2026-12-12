@@ -342,6 +342,9 @@ try {
   // Storage blocked: default language.
 }
 
+// Language for code outside React (reasons and summaries built at scan time).
+export const currentLang = (): Lang => lang;
+
 export function setLang(next: Lang) {
   lang = next;
   try {

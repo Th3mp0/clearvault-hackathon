@@ -2,6 +2,8 @@
 // ClearVault backend, which signs the request and queries ACRCloud. The ACRCloud secret never
 // reaches the browser.
 
+import { currentLang, type Lang } from '../../i18n';
+
 export interface ClipMeta {
   startSec: number;
   durationSec: number;
@@ -53,9 +55,12 @@ export interface CatalogScanResult {
   errors: ScanError[];
 }
 
+export type UnavailableCode = 'decode' | 'silent' | 'no_answer' | 'unreachable' | 'http' | 'timeout' | 'network' | 'error';
+
 export type CatalogScanOutcome =
   | { state: 'skipped'; reason: 'consent_not_given' }
-  | { state: 'unavailable'; message: string; errors: ScanError[] }
+  // message = technical detail only; show it through unavailableText() so it follows the UI language.
+  | { state: 'unavailable'; code: UnavailableCode; message: string; errors: ScanError[] }
   | { state: 'completed' | 'partial'; result: CatalogScanResult };
 
 export interface CatalogScanProgress {
@@ -89,6 +94,20 @@ const round2 = (n: number): number => Math.round(n * 100) / 100;
 function envValue(name: string): string | undefined {
   const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
   return env?.[name];
+}
+
+// Empty = same origin, so the Vite dev proxy forwards /api to the backend (vite.config.ts).
+const apiBase = (override?: string): string => (override ?? (envValue('VITE_API_URL') || '')).replace(/\/+$/, '');
+
+export type BackendHealth = { online: false } | { online: true; mockMode: boolean };
+
+export async function checkBackend(signal?: AbortSignal): Promise<BackendHealth> {
+  try {
+    const body = (await (await fetch(`${apiBase()}/api/health`, { signal })).json()) as { ok?: unknown; mockMode?: unknown };
+    return body.ok === true ? { online: true, mockMode: body.mockMode === true } : { online: false };
+  } catch {
+    return { online: false };
+  }
 }
 
 export function encodeWav(samples: Float32Array, sampleRate: number): Blob {
@@ -186,8 +205,9 @@ function makeClip(samples: Float32Array, startSec: number, stem: string | null):
   };
 }
 
-const unavailable = (message: string, errors: ScanError[] = []): CatalogScanOutcome => ({
+const unavailable = (code: UnavailableCode, message = '', errors: ScanError[] = []): CatalogScanOutcome => ({
   state: 'unavailable',
+  code,
   message,
   errors,
 });
@@ -200,8 +220,7 @@ function isScanResult(value: unknown): value is CatalogScanResult {
 export async function scanCatalog(input: CatalogScanInput): Promise<CatalogScanOutcome> {
   if (!input.consent) return { state: 'skipped', reason: 'consent_not_given' };
 
-  // Empty = same origin, so the Vite dev proxy forwards /api to the backend (vite.config.ts).
-  const baseUrl = (input.apiBaseUrl ?? (envValue('VITE_API_URL') || '')).replace(/\/+$/, '');
+  const baseUrl = apiBase(input.apiBaseUrl);
   const apiToken = input.apiToken ?? envValue('VITE_API_TOKEN');
   const report = (stage: CatalogScanProgress['stage'], done: number, total: number): void =>
     input.onProgress?.({ stage, done, total });
@@ -218,7 +237,7 @@ export async function scanCatalog(input: CatalogScanInput): Promise<CatalogScanO
     }
     report('decoding', 1, stemTotal + 1);
   } catch (err) {
-    return unavailable(`The master could not be decoded for scanning: ${err instanceof Error ? err.message : 'unknown error'}.`);
+    return unavailable('decode', err instanceof Error ? err.message : '');
   }
 
   // One clip per stem, taken from its loudest window. A stem that fails to decode is skipped, not fatal.
@@ -234,7 +253,7 @@ export async function scanCatalog(input: CatalogScanInput): Promise<CatalogScanO
     report('decoding', i + 2, stemTotal + 1);
   }
 
-  if (clips.length === 0) return unavailable('No audible audio was found to scan.');
+  if (clips.length === 0) return unavailable('silent');
 
   const form = new FormData();
   form.append('consent', 'true');
@@ -264,18 +283,18 @@ export async function scanCatalog(input: CatalogScanInput): Promise<CatalogScanO
 
     if (isScanResult(body)) {
       if (body.status === 'unavailable') {
-        return unavailable('The recognition service did not answer for any clip.', body.errors);
+        return unavailable('no_answer', '', body.errors);
       }
       report('done', clips.length, clips.length);
       return { state: body.status === 'partial' ? 'partial' : 'completed', result: body };
     }
-    const message = (body as { message?: string } | null)?.message;
-    // No JSON at all = not our backend (dev server without the /api proxy, or the proxy target is down).
-    if (!body) return unavailable(`ClearVault backend unreachable (HTTP ${res.status}): start clearvault-backend and restart Vite so the /api proxy is active.`);
-    return unavailable(message ?? `The backend answered with HTTP ${res.status}.`);
+    // No JSON at all = not our backend: dev server without the /api proxy, or the backend is down (the proxy answers 5xx).
+    if (!body) return unavailable('unreachable', String(res.status));
+    const code = (body as { error?: unknown }).error;
+    return unavailable('http', `HTTP ${res.status}${typeof code === 'string' ? ` · ${code}` : ''}`);
   } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') return unavailable('The scan timed out or was cancelled.');
-    return unavailable('Could not reach the ClearVault backend. Check VITE_API_URL and the backend ALLOWED_ORIGINS.');
+    if (err instanceof DOMException && err.name === 'AbortError') return unavailable('timeout');
+    return unavailable('network');
   } finally {
     clearTimeout(timer);
   }
@@ -313,7 +332,7 @@ export function catalogForCertificate(outcome: CatalogScanOutcome): CatalogCerti
   if (outcome.state === 'unavailable') {
     return {
       state: 'unavailable', algorithm: null, isSimulation: false, clipsScanned: 0, scannedSeconds: 0, matches: [],
-      coverageNote: `Catalogue scan not completed: ${outcome.message}`,
+      coverageNote: `Catalogue scan not completed: ${unavailableText(outcome, 'en')}.`,
       summary: formatCatalogSummary(outcome),
     };
   }
@@ -339,15 +358,48 @@ export function catalogForCertificate(outcome: CatalogScanOutcome): CatalogCerti
   };
 }
 
+const UNAVAILABLE: Record<Lang, Record<UnavailableCode, (detail: string) => string>> = {
+  ro: {
+    decode: (d) => `masterul nu a putut fi decodat pentru scanare${d ? ` (${d})` : ''}`,
+    silent: () => 'nu s-a găsit audio audibil de scanat',
+    no_answer: () => 'serviciul de recunoaștere nu a răspuns pentru niciun fragment',
+    unreachable: (d) => `backend-ul ClearVault nu răspunde (HTTP ${d}); pornește-l cu npm run dev:all`,
+    http: (d) => `backend-ul a refuzat scanarea (${d})`,
+    timeout: () => 'scanarea a expirat sau a fost anulată',
+    network: () => 'backend-ul ClearVault nu poate fi contactat; verifică VITE_API_URL și ALLOWED_ORIGINS din backend',
+    error: (d) => d,
+  },
+  en: {
+    decode: (d) => `the master could not be decoded for scanning${d ? ` (${d})` : ''}`,
+    silent: () => 'no audible audio was found to scan',
+    no_answer: () => 'the recognition service did not answer for any clip',
+    unreachable: (d) => `ClearVault backend unreachable (HTTP ${d}); start it with npm run dev:all`,
+    http: (d) => `the backend rejected the scan (${d})`,
+    timeout: () => 'the scan timed out or was cancelled',
+    network: () => 'could not reach the ClearVault backend; check VITE_API_URL and the backend ALLOWED_ORIGINS',
+    error: (d) => d,
+  },
+};
+
+// Localised reason for an unavailable scan (the outcome keeps only a code and a technical detail).
+export const unavailableText = (outcome: Extract<CatalogScanOutcome, { state: 'unavailable' }>, lang: Lang = currentLang()): string =>
+  UNAVAILABLE[lang][outcome.code](outcome.message);
+
+const SUMMARY = {
+  ro: { skipped: 'Catalog Scan: Neautorizat de artist', unavailable: 'Catalog Scan: Indisponibil', sim: ' [SIMULARE]', completed: 'FINALIZAT', partial: 'PARȚIAL', none: (n: number) => `0 potriviri (${n} fragmente scanate)`, some: (n: number) => `${n} potrivire(i)` },
+  en: { skipped: 'Catalog Scan: Not authorised by the artist', unavailable: 'Catalog Scan: Unavailable', sim: ' [SIMULATION]', completed: 'COMPLETED', partial: 'PARTIAL', none: (n: number) => `0 matches (${n} clips scanned)`, some: (n: number) => `${n} match(es)` },
+};
+
 // One-line human summary, shared by the certificate payload and the Proof Lab UI.
-export function formatCatalogSummary(outcome: CatalogScanOutcome | null | undefined): string {
+export function formatCatalogSummary(outcome: CatalogScanOutcome | null | undefined, lang: Lang = currentLang()): string {
   if (!outcome) return '—';
-  if (outcome.state === 'skipped') return 'Catalog Scan: Neautorizat de artist';
-  if (outcome.state === 'unavailable') return `Catalog Scan: Indisponibil / Neconfigurat — ${outcome.message}`;
+  const t = SUMMARY[lang];
+  if (outcome.state === 'skipped') return t.skipped;
+  if (outcome.state === 'unavailable') return `${t.unavailable} — ${unavailableText(outcome, lang)}`;
   const r = outcome.result;
-  const sim = r.algorithm === 'simulation-catalog-v0' ? ' [SIMULARE]' : '';
-  if (r.matches.length === 0) return `${outcome.state.toUpperCase()}${sim} · 0 potriviri (${r.clipsScanned} fragmente scanate)`;
-  return `${outcome.state.toUpperCase()}${sim} · ${r.matches.length} potrivire(i): ${r.matches
+  const head = t[outcome.state] + (r.algorithm === 'simulation-catalog-v0' ? t.sim : '');
+  if (r.matches.length === 0) return `${head} · ${t.none(r.clipsScanned)}`;
+  return `${head} · ${t.some(r.matches.length)}: ${r.matches
     .map((m) => `${[m.referenceTitle, m.referenceArtist].filter(Boolean).join(' – ') || m.referenceId} (${Math.round(m.confidence * 100)}%)`)
     .join(', ')}`;
 }

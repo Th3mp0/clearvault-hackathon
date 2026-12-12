@@ -65,6 +65,31 @@ const BANDS: Record<StemTrack['name'], Band[]> = {
   Synth: [[{ type: 'highpass', f: 2500 }]],
 };
 
+// Catalog tracks without stem files: render the same 4-band split offline, so a catalog scan can send 4 stems.
+export async function bandStemFiles(master: Blob, sampleRate = 22050): Promise<File[]> {
+  const src = await new OfflineAudioContext(1, 1, sampleRate).decodeAudioData(await master.arrayBuffer());
+  return Promise.all(
+    (Object.entries(BANDS) as [StemTrack['name'], Band[]][]).map(async ([name, chains]) => {
+      const ctx = new OfflineAudioContext(1, src.length, sampleRate);
+      const node = ctx.createBufferSource();
+      node.buffer = src;
+      for (const chain of chains) {
+        let tail: AudioNode = node;
+        for (const { type, f } of chain) {
+          const filter = ctx.createBiquadFilter();
+          filter.type = type;
+          filter.frequency.value = f;
+          tail.connect(filter);
+          tail = filter;
+        }
+        tail.connect(ctx.destination);
+      }
+      node.start();
+      return new File([encodeWav(await ctx.startRendering())], `${name}.wav`, { type: 'audio/wav' });
+    })
+  );
+}
+
 type BandGraph = { nodes: AudioNode[]; dry: GainNode; gains: Map<string, GainNode> };
 
 function buildBands(ctx: AudioContext, audio: HTMLAudioElement, stems: StemTrack[]): BandGraph {

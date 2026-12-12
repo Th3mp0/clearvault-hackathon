@@ -2,6 +2,15 @@
 
 Built on the React + TypeScript + Vite template.
 
+## Run
+
+```bash
+npm install
+npm run dev:all   # Vite on http://localhost:5173 + clearvault-backend on :8787 (Ctrl+C stops both)
+```
+
+On first run `dev:all` creates `clearvault-backend/.env` from `.env.example` with `MOCK_MODE=true` (simulated ACRCloud results, no keys needed) and installs the backend's dependencies. For real ACRCloud scans, set `MOCK_MODE=false` and the `ACR_*` keys in that `.env` (git-ignored). `npm run dev` still starts Vite alone.
+
 This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
 
 Currently, two official plugins are available:
