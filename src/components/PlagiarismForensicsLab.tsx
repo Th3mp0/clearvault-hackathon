@@ -3,13 +3,13 @@ import { Radar, Search, ShieldCheck } from 'lucide-react';
 import type { PitchSubmission } from '../types';
 import { useLang } from '../i18n';
 import SampleForensicsPanel, { useForensicStrings, type AuditEntry, type ForensicRecord } from './SampleForensicsPanel';
-import { stemFilesFor } from './AudioEngineAndTracer';
+import { bandStemFiles, stemFilesFor } from './AudioEngineAndTracer';
 import { AI_DETECTOR, CLOUD_ADAPTERS, KNOWN_LICENSORS, LOCAL_REFERENCES } from '../services/externalRecognitionAdapter';
 import { LYRICS_REFERENCES, NO_LYRICS, compareLyrics, loadWeights, saveWeights, updateWeights, type LyricsResult } from '../utils/lyricsSimilarity';
 import { osintLookup, type OsintReport } from '../services/lyricsOsint';
 import { SHOWCASE_ID, SHOWCASE_LYRICS } from '../utils/showcaseCase';
 import { analyzeVocalPresence, type VocalPresence } from '../utils/vocalPresence';
-import { formatCatalogSummary, scanCatalog, type CatalogScanOutcome } from './ProofLab/catalogscan';
+import { checkBackend, formatCatalogSummary, scanCatalog, type BackendHealth, type CatalogScanOutcome } from './ProofLab/catalogscan';
 import type { StemKind } from '../utils/sampleForensicsEngine';
 
 const KINDS: StemKind[] = ['Drums', 'Bass', 'Vocals', 'Synth'];
@@ -72,6 +72,9 @@ const L = {
     direct: 'Sau încarcă direct un fișier audio',
     sends: (n: number) => `Se trimit: Master + ${n} stems`,
     scanCat: 'Scanează în ACRCloud',
+    backendCheck: 'Backend: se verifică…',
+    backendOn: (mock: boolean) => `Backend online · ${mock ? 'Mock' : 'Live'}`,
+    backendOff: 'Backend offline',
   },
   en: {
     sub: 'All 3 detection tools on one track: audio samples, lyrics and online sources.',
@@ -120,6 +123,9 @@ const L = {
     direct: 'Or upload an audio file directly',
     sends: (n: number) => `Sending: Master + ${n} stems`,
     scanCat: 'Scan in ACRCloud',
+    backendCheck: 'Backend: checking…',
+    backendOn: (mock: boolean) => `Backend online · ${mock ? 'Mock' : 'Live'}`,
+    backendOff: 'Backend offline',
   },
 };
 
@@ -192,6 +198,12 @@ export default function PlagiarismForensicsLab({
   const [catalog, setCatalog] = useState<CatalogScanOutcome | 'busy' | null>(null);
   const [consent, setConsent] = useState(false);
   const [direct, setDirect] = useState<File | null>(null);
+  const [health, setHealth] = useState<BackendHealth | null>(null);
+  useEffect(() => {
+    const ctl = new AbortController();
+    void checkBackend(ctl.signal).then((h) => ctl.signal.aborted || setHealth(h));
+    return () => ctl.abort();
+  }, []);
   const showcase = track?.id === SHOWCASE_ID;
   useEffect(() => {
     if (!audioUrl) return;
@@ -242,18 +254,20 @@ export default function PlagiarismForensicsLab({
       setLookup({ mode: 'live', state: 'error', rows: [] });
     }
   };
-  // The artist's own files go to the backend scan: the uploaded master plus its 4 slot stems, or one file dropped here.
+  // The artist's own files go to the backend scan: the master plus its 4 stem files (or, for a mix without stem files,
+  // the 4-band split the deck plays), or one file dropped here.
   const asFile = async (url: string, name: string) => new File([await (await fetch(url)).blob()], name);
   const runCatalog = async () => {
     setCatalog('busy');
     try {
       const master = direct ?? (track.audioUrl ? await asFile(track.audioUrl, track.audioUrl.split('/').pop() || 'master.wav') : null);
       if (!master) throw new Error(fs.none);
-      const stems = direct ? [] : await Promise.all(Object.entries(stemUrls ?? {}).map(([kind, url]) => asFile(url, kind)));
+      const stems = direct ? [] : stemUrls ? await Promise.all(Object.entries(stemUrls).map(([kind, url]) => asFile(url, kind))) : await bandStemFiles(master);
       setCatalog(await scanCatalog({ master, stems, consent }));
     } catch (e) {
-      setCatalog({ state: 'unavailable', message: e instanceof Error ? e.message : String(e), errors: [] });
+      setCatalog({ state: 'unavailable', code: 'error', message: e instanceof Error ? e.message : String(e), errors: [] });
     }
+    void checkBackend().then(setHealth);
   };
   const runAll = () => {
     setRunSignal((n) => n + 1);
@@ -469,7 +483,17 @@ export default function PlagiarismForensicsLab({
           )}
         </div>
         <div className="mt-3 space-y-2 rounded-xl border border-white/[0.08] bg-[#121214] p-3">
-          <p className="text-xs font-semibold text-white">{tt.plCatalogRow}</p>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-semibold text-white">{tt.plCatalogRow}</p>
+            <span
+              role="status"
+              className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] tabular-nums ${
+                !health ? 'border-white/[0.08] text-zinc-400' : health.online ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300' : 'border-rose-500/25 bg-rose-500/10 text-rose-300'
+              }`}
+            >
+              {!health ? t.backendCheck : health.online ? t.backendOn(health.mockMode) : t.backendOff}
+            </span>
+          </div>
           <label className="flex items-start gap-2 text-xs text-zinc-300">
             <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} className="mt-0.5 accent-[#2563EB]" />
             {tt.plCatalogConsent}
@@ -483,11 +507,11 @@ export default function PlagiarismForensicsLab({
               className="mt-1 block w-full text-xs text-zinc-300 file:mr-3 file:rounded-full file:border file:border-white/15 file:bg-transparent file:px-3 file:py-1 file:text-xs file:text-zinc-200"
             />
           </label>
-          <p className="text-[11px] text-zinc-500 tabular-nums">{direct ? direct.name : t.sends(Object.keys(stemUrls ?? {}).length)}</p>
+          <p className="text-[11px] text-zinc-500 tabular-nums">{direct ? direct.name : t.sends(stemUrls ? Object.keys(stemUrls).length : track.audioUrl ? 4 : 0)}</p>
           <button type="button" onClick={() => void runCatalog()} disabled={catalog === 'busy' || (!direct && !track.audioUrl)} className={`inline-flex items-center gap-1.5 ${BTN}`}>
             <Search className="size-3.5" /> {catalog === 'busy' ? t.busy : t.scanCat}
           </button>
-          {catalog && catalog !== 'busy' && <p role="status" className="text-xs text-zinc-300 tabular-nums">{formatCatalogSummary(catalog)}</p>}
+          {catalog && catalog !== 'busy' && <p role="status" className="text-xs text-zinc-300 tabular-nums">{formatCatalogSummary(catalog, lang)}</p>}
         </div>
         {lookup?.mode === 'demo' && <p className="mt-3 rounded-full border border-amber-500/25 bg-amber-500/10 px-3 py-1 text-[11px] text-amber-200">{t.demo}</p>}
         {lookup?.state === 'error' && <p className="mt-3 text-xs text-rose-300">{t.failed}</p>}

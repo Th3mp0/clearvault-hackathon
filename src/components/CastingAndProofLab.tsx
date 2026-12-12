@@ -71,7 +71,7 @@ export async function verifyAudioAndComputeProof(
         scanCatalog({
             master: masteredFile, stems: stemFiles,
             consent: catalogScanConsent, simulateMatch: simulateCatalogMatch, onProgress: onCatalogProgress,
-        }).catch((e): CatalogScanOutcome => ({ state: 'unavailable', message: e instanceof Error ? e.message : String(e), errors: [] })),
+        }).catch((e): CatalogScanOutcome => ({ state: 'unavailable', code: 'error', message: e instanceof Error ? e.message : String(e), errors: [] })),
     ]);
 
     if (nullTest.verdict === 'fail') evidenceGaps.push('NULL_TEST_FAILED');
@@ -519,7 +519,7 @@ export default function CastingAndProofLab({ reviewer, track, defaultDaw = '', o
                                 [t.plDawProject, result.dawProject?.details ?? t.plMissingVal],
                                 [t.plMetadata, result.metadata?.verdict ?? '—'],
                                 [t.plTimestamp, result.timestamp ? short(result.timestamp.entryDigest) : t.plNoKyc],
-                                [t.plCatalogRow, formatCatalogSummary(result.catalog)],
+                                [t.plCatalogRow, formatCatalogSummary(result.catalog, lang)],
                                 ...lyricsRow,
                             ].map(([k, v]) => (
                                 <div key={k} className="min-w-0">
