@@ -1,0 +1,600 @@
+import { useEffect, useRef, useState, type DragEvent } from 'react';
+import type { AudioEngineProps, PitchSubmission, StemTrack } from '../types';
+
+const BARS = 32;
+const PULSE_EVERY_S = 4;
+const LEAD_S = 0.05;
+// Semitone ratios for a I – bVII – V – bVI loop, one chord per bar.
+const PROGRESSION = [1, 0.8909, 0.7492, 0.7937];
+const VOICE: Record<StemTrack['name'], { wave: OscillatorType; cutoff: number; level: number }> = {
+  Drums: { wave: 'sine', cutoff: 420, level: 0.55 },
+  Bass: { wave: 'triangle', cutoff: 600, level: 0.32 },
+  Vocals: { wave: 'sine', cutoff: 2400, level: 0.1 },
+  Synth: { wave: 'sawtooth', cutoff: 1300, level: 0.05 },
+};
+
+type Synth = {
+  nodes: AudioNode[];
+  oscs: OscillatorNode[];
+  mix: Map<string, GainNode>;
+  t0: number;
+};
+
+const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+
+const isAudible = (stems: StemTrack[]) => {
+  const solo = stems.some((s) => s.solo);
+  // DAW rule: mute always wins; any solo silences every non-soloed stem.
+  return (s: StemTrack) => !s.muted && (!solo || s.solo);
+};
+
+function startSynth(ctx: BaseAudioContext, stems: StemTrack[], bpm: number, offset: number, duration: number): Synth {
+  const beat = 60 / bpm;
+  const bar = beat * 4;
+  const t0 = ctx.currentTime + LEAD_S;
+  const at = (songTime: number) => Math.max(t0, t0 + songTime - offset);
+  const master = ctx.createGain();
+  master.gain.value = 0.8;
+  master.connect(ctx.destination);
+  const synth: Synth = { nodes: [master], oscs: [], mix: new Map(), t0 };
+  const on = isAudible(stems);
+
+  for (const stem of stems) {
+    const v = VOICE[stem.name];
+    const osc = ctx.createOscillator();
+    const filter = ctx.createBiquadFilter();
+    const env = ctx.createGain();
+    const mix = ctx.createGain();
+    osc.type = v.wave;
+    filter.type = 'lowpass';
+    filter.frequency.value = v.cutoff;
+    filter.Q.value = 0.7;
+    env.gain.value = 0;
+    mix.gain.value = on(stem) ? 1 : 0;
+    osc.connect(filter).connect(env).connect(mix).connect(master);
+
+    if (stem.name === 'Drums') {
+      // Kick on every beat: pitch drop + fast decay.
+      for (let i = Math.ceil(offset / beat); i < BARS * 4; i++) {
+        const t = at(i * beat);
+        osc.frequency.setValueAtTime(stem.frequencyHz * 2.5, t);
+        osc.frequency.exponentialRampToValueAtTime(stem.frequencyHz, t + 0.08);
+        env.gain.setValueAtTime(0.0001, t);
+        env.gain.exponentialRampToValueAtTime(v.level, t + 0.005);
+        env.gain.exponentialRampToValueAtTime(0.0001, t + 0.24);
+      }
+    } else {
+      // Pads follow the chord loop and swell within each bar.
+      for (let b = Math.floor(offset / bar); b < BARS; b++) {
+        const t = at(b * bar);
+        osc.frequency.setValueAtTime(stem.frequencyHz * PROGRESSION[b % PROGRESSION.length], t);
+        env.gain.setValueAtTime(v.level * 0.55, t);
+        env.gain.linearRampToValueAtTime(v.level, t + bar * 0.5);
+      }
+    }
+
+    osc.start(t0);
+    osc.stop(t0 + Math.max(0, duration - offset));
+    synth.oscs.push(osc);
+    synth.nodes.push(osc, filter, env, mix);
+    synth.mix.set(stem.id, mix);
+  }
+  return synth;
+}
+
+function stopSynth(synth: Synth | null) {
+  if (!synth) return;
+  for (const o of synth.oscs) {
+    try {
+      o.stop();
+    } catch {
+      // Already stopped by its scheduled end.
+    }
+  }
+  for (const n of synth.nodes) n.disconnect();
+}
+
+function firePulse(ctx: BaseAudioContext, t = ctx.currentTime) {
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.frequency.setValueAtTime(1320, t);
+  osc.frequency.setValueAtTime(1760, t + 0.07);
+  gain.gain.setValueAtTime(0.0001, t);
+  gain.gain.exponentialRampToValueAtTime(0.12, t + 0.01);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.14);
+  osc.connect(gain).connect(ctx.destination);
+  osc.onended = () => {
+    osc.disconnect();
+    gain.disconnect();
+  };
+  osc.start(t);
+  osc.stop(t + 0.15);
+}
+
+const trackBpm = (t: PitchSubmission) => Math.max(t.bpm || 120, 40);
+
+// ---- Forensic Leak Tracer -------------------------------------------------
+
+const SR = 44100;
+const WIN = 2048;
+const COLS = 240;
+const PULSE_TONES = [1320, 1760];
+// Share of window energy sitting on the pulse tones; music alone stays far below this.
+const TONE_RATIO = 0.05;
+const SIM_SECONDS = 16;
+// Demo distribution ledger: which audition copy carried which watermark.
+const RECIPIENTS = ['Northbeam Records · A&R', 'Halcyon Sync Agency', 'Vantage Music Group · A&R', 'Copperline Publishing'];
+
+type Scan = { source: string; duration: number; peaks: Float32Array; hits: number[] };
+
+const goertzelPower = (x: Float32Array, start: number, f: number) => {
+  const k = 2 * Math.cos((2 * Math.PI * f) / SR);
+  let s1 = 0;
+  let s2 = 0;
+  for (let i = start; i < start + WIN; i++) {
+    const s0 = x[i] + k * s1 - s2;
+    s2 = s1;
+    s1 = s0;
+  }
+  return s1 * s1 + s2 * s2 - k * s1 * s2;
+};
+
+function scanBuffer(buf: AudioBuffer, source: string): Scan {
+  const x = buf.getChannelData(0);
+  const peaks = new Float32Array(COLS);
+  const hits: number[] = [];
+  const perCol = x.length / COLS;
+  for (let start = 0; start + WIN <= x.length; start += WIN) {
+    let ms = 0;
+    let peak = 0;
+    for (let i = start; i < start + WIN; i++) {
+      ms += x[i] * x[i];
+      peak = Math.max(peak, Math.abs(x[i]));
+    }
+    ms /= WIN;
+    const col = Math.min(COLS - 1, Math.floor(start / perCol));
+    peaks[col] = Math.max(peaks[col], peak);
+    // Tone power of a bin = 2|X|²/N²; compare to the window's mean square.
+    const tone = PULSE_TONES.reduce((sum, f) => sum + (2 * goertzelPower(x, start, f)) / (WIN * WIN), 0);
+    const t = start / SR;
+    if (ms > 1e-6 && tone / ms > TONE_RATIO && (hits.length === 0 || t - hits[hits.length - 1] > 0.5)) hits.push(t);
+  }
+  return { source, duration: buf.duration, peaks, hits };
+}
+
+async function renderSimulatedLeak(track: PitchSubmission) {
+  const ctx = new OfflineAudioContext(1, SR * SIM_SECONDS, SR);
+  startSynth(ctx, track.stems, trackBpm(track), 0, SIM_SECONDS);
+  for (let t = LEAD_S; t < SIM_SECONDS; t += PULSE_EVERY_S) firePulse(ctx, t);
+  return ctx.startRendering();
+}
+
+function ledgerEntry(hex: string) {
+  const n = Number.parseInt(hex.replace(/^0x/i, ''), 16) || 0;
+  return {
+    recipient: RECIPIENTS[n % RECIPIENTS.length],
+    sessionId: `SES-${hex.replace(/^0x/i, '').toUpperCase()}-${String(n % 9973).padStart(4, '0')}`,
+    ip: `10.${(n >> 16) & 255}.${(n >> 8) & 255}.${n & 255}`,
+  };
+}
+
+function drawScan(canvas: HTMLCanvasElement, scan: Scan) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  const g = canvas.getContext('2d');
+  if (!g) return;
+  g.scale(dpr, dpr);
+  g.fillStyle = '#121214';
+  g.fillRect(0, 0, w, h);
+  g.fillStyle = 'rgba(255, 255, 255, 0.08)';
+  g.fillRect(0, h / 2, w, 1);
+  const max = Math.max(...scan.peaks, 1e-6);
+  const colW = w / COLS;
+  const wave = g.createLinearGradient(0, 0, 0, h);
+  wave.addColorStop(0, '#60A5FA');
+  wave.addColorStop(0.5, '#3B82F6');
+  wave.addColorStop(1, '#60A5FA');
+  g.fillStyle = wave;
+  scan.peaks.forEach((p, i) => {
+    const bar = Math.max(1, (p / max) * (h - 12));
+    g.fillRect(i * colW + 0.5, (h - bar) / 2, Math.max(1, colW - 1), bar);
+  });
+  for (const t of scan.hits) {
+    const x = (t / scan.duration) * w;
+    g.fillStyle = 'rgba(245, 158, 11, 0.2)';
+    g.fillRect(x - 4, 0, 8, h);
+    g.fillStyle = '#F43F5E';
+    g.fillRect(x - 0.5, 0, 1.5, h);
+  }
+}
+
+function LeakTracer({ track }: { track: PitchSubmission }) {
+  const [scan, setScan] = useState<Scan | null>(null);
+  const [status, setStatus] = useState<'idle' | 'scanning' | 'error'>('idle');
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const runRef = useRef(0);
+
+  useEffect(() => {
+    if (scan && canvasRef.current) drawScan(canvasRef.current, scan);
+  }, [scan]);
+
+  const run = async (source: string, load: () => Promise<AudioBuffer>) => {
+    const id = ++runRef.current;
+    setStatus('scanning');
+    try {
+      const result = scanBuffer(await load(), source);
+      if (id !== runRef.current) return;
+      setScan(result);
+      setStatus('idle');
+    } catch {
+      if (id === runRef.current) setStatus('error');
+    }
+  };
+
+  const scanFile = (file: File | undefined) => {
+    if (!file) return;
+    // Decoding only needs a context's sample rate; an offline one holds no device.
+    void run(file.name, async () => new OfflineAudioContext(1, 1, SR).decodeAudioData(await file.arrayBuffer()));
+  };
+
+  const onDrop = (e: DragEvent) => {
+    e.preventDefault();
+    scanFile(e.dataTransfer.files[0]);
+  };
+
+  const traced = scan && scan.hits.length > 0;
+  const entry = ledgerEntry(track.watermarkHexId);
+
+  return (
+    <section aria-label="Forensic leak tracer" className="flex gap-6 border-b border-white/[0.08] bg-zinc-900 px-6 py-5">
+      <div className="min-w-0 flex-1">
+        <div className="mb-3 flex items-center gap-3">
+          <h2 className="text-sm font-bold text-white">Forensic Leak Tracer</h2>
+          <span className="truncate text-xs text-blue-400">
+            {status === 'scanning'
+              ? 'Scanning…'
+              : status === 'error'
+                ? 'Could not decode that file'
+                : scan
+                  ? `${scan.source} · ${fmt(scan.duration)}`
+                  : 'Drop a suspect file or run a demo scan'}
+          </span>
+          <label className="ml-auto cursor-pointer rounded-full border border-white/15 px-4 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-white/30 hover:text-white focus-within:outline-2 focus-within:outline-[#2563EB]">
+            Upload suspect file
+            <input type="file" accept="audio/*" className="sr-only" onChange={(e) => scanFile(e.target.files?.[0])} />
+          </label>
+          <button
+            type="button"
+            disabled={status === 'scanning'}
+            onClick={() => void run('Simulated leak', () => renderSimulatedLeak(track))}
+            className="rounded-full bg-[#2563EB] px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8] disabled:opacity-60"
+          >
+            Simulate Leak Scan
+          </button>
+        </div>
+        <div onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
+          {scan ? (
+            <canvas ref={canvasRef} className="h-28 w-full rounded-xl border border-white/[0.08]" />
+          ) : (
+            <div className="flex h-28 items-center justify-center rounded-xl border border-dashed border-white/15 bg-[#121214] text-xs text-zinc-400">
+              Waveform and watermark pulses appear here
+            </div>
+          )}
+        </div>
+        {scan && (
+          <div className="mt-2 flex justify-between text-[11px] text-zinc-400 tabular-nums">
+            <span>0:00</span>
+            <span className="flex items-center gap-1.5">
+              <span className="h-2.5 w-0.5 bg-[#F43F5E]" aria-hidden="true" />
+              Watermark pulse · {scan.hits.map((t) => t.toFixed(2) + 's').join(' · ') || 'none'}
+            </span>
+            <span>{fmt(scan.duration)}</span>
+          </div>
+        )}
+      </div>
+
+      <div
+        role={traced ? 'alert' : undefined}
+        className={`w-80 shrink-0 rounded-xl border p-4 ${traced ? 'border-rose-500/20 bg-rose-500/10' : scan ? 'border-emerald-500/20 bg-emerald-500/10' : 'border-white/[0.08] bg-[#222226]'}`}
+      >
+        {traced ? (
+          <>
+            <p className="text-xs font-semibold tracking-widest text-rose-400 uppercase">Leak traced</p>
+            <p className="mt-1 font-mono text-xl font-bold text-white tabular-nums">{track.watermarkHexId}</p>
+            <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
+              <dt className="text-rose-300/80">Recipient</dt>
+              <dd className="font-medium text-zinc-100">{entry.recipient}</dd>
+              <dt className="text-rose-300/80">Session ID</dt>
+              <dd className="font-mono text-zinc-100 tabular-nums">{entry.sessionId}</dd>
+              <dt className="text-rose-300/80">IP address</dt>
+              <dd className="font-mono text-zinc-100 tabular-nums">{entry.ip}</dd>
+              <dt className="text-rose-300/80">Pulses</dt>
+              <dd className="text-zinc-100 tabular-nums">{scan.hits.length} detected</dd>
+            </dl>
+          </>
+        ) : scan ? (
+          <>
+            <p className="text-xs font-semibold tracking-widest text-emerald-400 uppercase">No watermark found</p>
+            <p className="mt-1 text-xs text-zinc-300">This file carries no ClearVault pulse, so it can't be tied to an audition copy.</p>
+          </>
+        ) : (
+          <>
+            <p className="text-xs font-semibold tracking-widest text-zinc-400 uppercase">Awaiting scan</p>
+            <p className="mt-1 text-xs text-zinc-300">
+              Pulses are matched against <span className="font-mono tabular-nums">{track.watermarkHexId}</span>.
+            </p>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
+// ---- Studio player ---------------------------------------------------------
+
+export default function AudioEngineAndTracer({ activeTrack, ...rest }: AudioEngineProps) {
+  if (!activeTrack) {
+    return <div className="flex h-20 items-center px-6 text-sm text-zinc-400">No track loaded</div>;
+  }
+  // Remount per track: every audio resource is released by Deck's unmount cleanup.
+  return <Deck key={`${activeTrack.id}:${activeTrack.audioUrl ?? ''}`} track={activeTrack} {...rest} />;
+}
+
+function Deck({
+  track,
+  isUnlockedMaster,
+  onToggleUnlock,
+  onUpdateStems,
+}: Omit<AudioEngineProps, 'activeTrack'> & { track: PitchSubmission }) {
+  const bpm = trackBpm(track);
+  const [tracerOpen, setTracerOpen] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [position, setPosition] = useState(0);
+  const [duration, setDuration] = useState(track.audioUrl ? 0 : (BARS * 4 * 60) / bpm);
+
+  const ctxRef = useRef<AudioContext | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const synthRef = useRef<Synth | null>(null);
+  const clockRef = useRef({ startedAt: 0, offset: 0 });
+  const lastPulseRef = useRef(-1);
+
+  const synthTime = (ctx: AudioContext) => clockRef.current.offset + Math.max(0, ctx.currentTime - clockRef.current.startedAt);
+
+  const launchSynth = (ctx: AudioContext, from: number) => {
+    stopSynth(synthRef.current);
+    synthRef.current = startSynth(ctx, track.stems, bpm, from, duration);
+    clockRef.current = { startedAt: synthRef.current.t0, offset: from };
+  };
+
+  useEffect(() => {
+    const audio = track.audioUrl ? new Audio(track.audioUrl) : null;
+    audioRef.current = audio;
+    if (audio) {
+      audio.preload = 'metadata';
+      audio.onloadedmetadata = () => setDuration(Number.isFinite(audio.duration) ? audio.duration : 0);
+      audio.onended = () => {
+        audio.currentTime = 0;
+        lastPulseRef.current = -1;
+        setPlaying(false);
+        setPosition(0);
+      };
+      audio.onerror = () => setPlaying(false);
+    }
+    return () => {
+      stopSynth(synthRef.current);
+      synthRef.current = null;
+      if (audio) {
+        audio.onloadedmetadata = null;
+        audio.onended = null;
+        audio.onerror = null;
+        audio.pause();
+        audio.removeAttribute('src');
+        audio.load();
+      }
+      audioRef.current = null;
+      const ctx = ctxRef.current;
+      ctxRef.current = null;
+      if (ctx && ctx.state !== 'closed') void ctx.close();
+    };
+  }, [track.audioUrl]);
+
+  // Playhead clock, end-of-song handling and the 4 s watermark pulse.
+  useEffect(() => {
+    if (!playing) return;
+    let frame = 0;
+    const tick = () => {
+      const ctx = ctxRef.current;
+      const audio = audioRef.current;
+      if (!ctx) return;
+      const t = audio ? audio.currentTime : synthTime(ctx);
+      if (!audio && t >= duration) {
+        stopSynth(synthRef.current);
+        synthRef.current = null;
+        clockRef.current.offset = 0;
+        lastPulseRef.current = -1;
+        setPosition(0);
+        setPlaying(false);
+        return;
+      }
+      const slot = Math.floor(t / PULSE_EVERY_S);
+      if (!isUnlockedMaster && slot > lastPulseRef.current) firePulse(ctx);
+      lastPulseRef.current = slot;
+      setPosition(t);
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+    // synthTime only reads refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playing, duration, isUnlockedMaster]);
+
+  // Live stem mute/solo on the running synth, without a restart.
+  useEffect(() => {
+    const synth = synthRef.current;
+    const ctx = ctxRef.current;
+    if (!synth || !ctx) return;
+    const on = isAudible(track.stems);
+    for (const s of track.stems) synth.mix.get(s.id)?.gain.setTargetAtTime(on(s) ? 1 : 0, ctx.currentTime, 0.03);
+  }, [track.stems]);
+
+  const play = async () => {
+    const ctx = (ctxRef.current ??= new AudioContext());
+    await ctx.resume();
+    if (ctx.state === 'closed') return;
+    const audio = audioRef.current;
+    if (audio) {
+      try {
+        await audio.play();
+      } catch {
+        return;
+      }
+    } else {
+      launchSynth(ctx, clockRef.current.offset);
+    }
+    setPlaying(true);
+  };
+
+  const pause = () => {
+    const ctx = ctxRef.current;
+    const audio = audioRef.current;
+    if (audio) audio.pause();
+    else if (ctx) {
+      clockRef.current.offset = synthTime(ctx);
+      stopSynth(synthRef.current);
+      synthRef.current = null;
+    }
+    setPosition(audio ? audio.currentTime : clockRef.current.offset);
+    setPlaying(false);
+  };
+
+  const seek = (t: number) => {
+    lastPulseRef.current = Math.floor(t / PULSE_EVERY_S);
+    setPosition(t);
+    const audio = audioRef.current;
+    const ctx = ctxRef.current;
+    if (audio) audio.currentTime = t;
+    else if (playing && ctx) launchSynth(ctx, t);
+    else clockRef.current.offset = t;
+  };
+
+  const toggleStem = (stemId: string, key: 'muted' | 'solo') =>
+    onUpdateStems(
+      track.id,
+      track.stems.map((s) => (s.id === stemId ? { ...s, [key]: !s[key] } : s)),
+    );
+  const audible = isAudible(track.stems);
+
+  const sinceLastPulse = position % PULSE_EVERY_S;
+  const pulseHot = playing && sinceLastPulse < 0.3;
+
+  return (
+    <div className="select-none" onContextMenu={isUnlockedMaster ? undefined : (e) => e.preventDefault()}>
+      {tracerOpen && <LeakTracer track={track} />}
+      <div className="flex h-20 items-center gap-5 px-6">
+        <button
+          type="button"
+          onClick={playing ? pause : () => void play()}
+          aria-label={playing ? 'Pause' : 'Play'}
+          className="flex size-11 shrink-0 items-center justify-center rounded-full bg-white text-zinc-950 shadow-sm transition hover:scale-105 hover:bg-zinc-200 active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB]"
+        >
+          <svg viewBox="0 0 16 16" className="size-4" fill="currentColor" aria-hidden="true">
+            {playing ? <path d="M4 3h3v10H4zM9 3h3v10H9z" /> : <path d="M5 3l8 5-8 5z" />}
+          </svg>
+        </button>
+
+        <div className="w-52 min-w-0 shrink-0">
+          <p className="truncate text-sm font-bold text-white">{track.title}</p>
+          <p className="truncate text-xs text-blue-400">
+            {track.creatorName} · <span className="tabular-nums">{track.bpm} BPM</span> · {track.audioUrl ? 'Master file' : 'Stem synth'}
+          </p>
+        </div>
+
+        <div className="flex min-w-48 flex-1 items-center gap-3 text-xs text-zinc-400 tabular-nums">
+          <span className="w-10 text-right">{fmt(position)}</span>
+          <input
+            type="range"
+            min={0}
+            max={duration || 0}
+            step={0.01}
+            value={Math.min(position, duration)}
+            disabled={!duration}
+            onChange={(e) => seek(Number(e.target.value))}
+            aria-label="Seek"
+            className="h-1 w-full cursor-pointer accent-[#2563EB] [color-scheme:dark] disabled:cursor-not-allowed"
+          />
+          <span className="w-10">{duration ? fmt(duration) : '--:--'}</span>
+        </div>
+
+        {isUnlockedMaster ? (
+          <span className="shrink-0 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-3 py-1 font-mono text-[11px] text-emerald-400">
+            CLEAN MASTER
+          </span>
+        ) : (
+          <span
+            role="status"
+            className={`shrink-0 rounded-full border px-3 py-1 font-mono text-[11px] tabular-nums transition-colors ${pulseHot ? 'border-amber-400/40 bg-amber-500/25 text-amber-200' : 'border-amber-500/20 bg-amber-500/10 text-amber-300'}`}
+          >
+            WATERMARK PULSE · {track.watermarkHexId} · {(PULSE_EVERY_S - sinceLastPulse).toFixed(1)}s
+          </span>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setTracerOpen((v) => !v)}
+          aria-expanded={tracerOpen}
+          className={`shrink-0 rounded-full border px-4 py-1.5 text-xs font-medium transition-colors ${tracerOpen ? 'border-[#2563EB] bg-[#2563EB] text-white' : 'border-white/15 text-zinc-200 hover:border-white/30 hover:text-white'}`}
+        >
+          Leak Tracer
+        </button>
+
+        <button
+          type="button"
+          onClick={onToggleUnlock}
+          aria-pressed={isUnlockedMaster}
+          className={`shrink-0 rounded-full px-4 py-1.5 text-xs font-semibold transition-colors ${isUnlockedMaster ? 'border border-white/15 text-zinc-200 hover:border-white/30 hover:text-white' : 'bg-white text-zinc-950 hover:bg-zinc-200'}`}
+        >
+          {isUnlockedMaster ? 'Lock master' : 'Unlock master'}
+        </button>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 border-t border-white/[0.08] bg-[#121214] px-6 py-2.5" aria-label="Stem inspector">
+        <span className="mr-2 text-[11px] font-semibold tracking-widest text-zinc-500 uppercase">Stems</span>
+        {track.stems.map((s) => (
+          <div
+            key={s.id}
+            className={`flex items-center gap-2 rounded-full border border-white/[0.08] bg-[#222226] py-1 pr-1 pl-3 transition-opacity ${audible(s) ? '' : 'opacity-50'}`}
+          >
+            <span
+              aria-hidden="true"
+              className={`size-1.5 rounded-full ${s.muted ? 'bg-rose-400' : s.solo ? 'bg-amber-300' : audible(s) ? 'bg-emerald-400' : 'bg-zinc-600'}`}
+            />
+            <span className="text-xs font-semibold text-white">{s.name}</span>
+            <span className="text-[11px] text-zinc-400 tabular-nums">{s.frequencyHz} Hz</span>
+            <button
+              type="button"
+              aria-pressed={s.solo}
+              aria-label={`Solo ${s.name}`}
+              onClick={() => toggleStem(s.id, 'solo')}
+              className={`size-7 rounded-full text-[11px] font-bold transition-all duration-150 active:scale-90 ${s.solo ? 'bg-amber-300 text-zinc-950' : 'text-zinc-400 ring-1 ring-white/15 hover:bg-white/10 hover:text-white'}`}
+            >
+              S
+            </button>
+            <button
+              type="button"
+              aria-pressed={s.muted}
+              aria-label={`Mute ${s.name}`}
+              onClick={() => toggleStem(s.id, 'muted')}
+              className={`size-7 rounded-full text-[11px] font-bold transition-all duration-150 active:scale-90 ${s.muted ? 'bg-rose-500 text-white' : 'text-zinc-400 ring-1 ring-white/15 hover:bg-white/10 hover:text-white'}`}
+            >
+              M
+            </button>
+          </div>
+        ))}
+        {track.audioUrl && <span className="ml-auto text-[11px] text-zinc-400">Stem mix applies to the synth preview only</span>}
+      </div>
+    </div>
+  );
+}
