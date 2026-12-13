@@ -1,5 +1,5 @@
 import { Component, createContext, lazy, Suspense, useContext, useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type MouseEvent, type ReactNode } from 'react';
-import { Bell, Briefcase, Radar, Building2, Columns2, Disc3, FlaskConical, Mic, Pause, Play, Plus, Settings, Upload, X } from 'lucide-react';
+import { Bell, Briefcase, Radar, Columns2, Disc3, FlaskConical, Pause, Play, Plus, Settings, Upload, X } from 'lucide-react';
 import AudioEngineAndTracer, { registerStemFiles, transport, type WatermarkPrefs } from './components/AudioEngineAndTracer';
 import type { AudioVerificationResult } from './components/ProofLab/interfaces';
 import type { CastingBrief, LicenseReceipt, PitchSubmission, StemTrack, UserRole } from './types';
@@ -8,6 +8,7 @@ import { setLang, useLang } from './i18n';
 import { DecisionControls, clearanceStatus, useForensicStrings, type AuditEntry, type ForensicRecord } from './components/SampleForensicsPanel';
 import type { SampleClearanceAnnex } from './utils/clearanceAnnexPdf';
 import ModularNegotiationPanel from './components/ModularNegotiationPanel';
+import LandingPage from './components/LandingPage';
 import { acceptOffer, activeOfferFor, counterOffer, createOffer, declineOffer, parseOffers, selectedAssets, type ModularCounterOffer, type NegotiationResult, type NegotiationRole } from './types/negotiation';
 import { SHOWCASE_AUDIO, SHOWCASE_FALLBACK_AUDIO, SHOWCASE_ID, showcaseSubmission } from './utils/showcaseCase';
 
@@ -125,8 +126,6 @@ const EXTRA = {
     tags: 'Tag-uri',
     resetDemo: 'Reset demo',
     resetConfirm: 'Ștergi toate datele salvate local (conturi, castinguri, piese, tag-uri) și revii la demo?',
-    savedAccounts: 'Conturi salvate',
-    continueAs: 'Continuă',
     loading: 'Se încarcă modulul…',
     wmInterval: 'Interval puls watermark',
     wmLevel: 'Intensitate puls',
@@ -214,8 +213,6 @@ const EXTRA = {
     tags: 'Tags',
     resetDemo: 'Reset demo',
     resetConfirm: 'Delete all locally saved data (accounts, castings, tracks, tags) and go back to the demo?',
-    savedAccounts: 'Saved accounts',
-    continueAs: 'Continue',
     loading: 'Loading module…',
     wmInterval: 'Watermark pulse interval',
     wmLevel: 'Pulse intensity',
@@ -340,11 +337,6 @@ function save(key: string, value: unknown) {
 const withDefaults = (a: Account): Account => ({ ...a, prefs: { ...DEFAULT_PREFS, ...a.prefs, wm: { ...DEFAULT_WM, ...a.prefs?.wm } } });
 const sameAccount = (a: Pick<Account, 'name' | 'role'>, b: Pick<Account, 'name' | 'role'>) => a.name === b.name && a.role === b.role;
 const DEFAULT_REGIME: Record<Entity, Regime> = { SRL: 'micro', PFA: 'norm', INDIVIDUAL: 'individual' };
-
-const ROLE_CARDS = [
-  { role: 'LABEL_AR', title: 'roleLabel', blurb: 'roleLabelBlurb', icon: Building2, demo: { name: 'Northbeam Records', entity: 'SRL' } },
-  { role: 'CREATOR_B2B', title: 'roleArtist', blurb: 'roleArtistBlurb', icon: Mic, demo: { name: 'Andrei Pop', entity: 'PFA' } },
-] as const;
 
 const NAV = [
   { id: 'catalog', icon: Disc3, label: { LABEL_AR: 'navCatalogLabel', CREATOR_B2B: 'navCatalogArtist' } },
@@ -902,14 +894,19 @@ export default function App() {
 
   if (!account) {
     return (
-      <Onboarding
-        saved={accounts}
-        onReset={resetDemo}
+      <LandingPage
         onLoadDemo={loadDemo}
-        onCreate={(a) => {
-          // Re-creating an existing name keeps that account's saved settings.
-          setAccount(accounts.find((s) => sameAccount(s, a)) ?? a, null);
-          setView('catalog');
+        // The landing page asks for a second click before resetting, so no window.confirm here.
+        onReset={() => {
+          resetData();
+          setAccounts([]);
+          setTour(null);
+        }}
+        onEnter={({ name, role, entity }, next) => {
+          // Signing in again with a saved name keeps that account's settings.
+          const fresh: Account = { name, role, entity, taxId: '', regime: DEFAULT_REGIME[entity], prefs: DEFAULT_PREFS };
+          setAccount(accounts.find((s) => sameAccount(s, fresh)) ?? fresh, null);
+          setView(next);
         }}
       />
     );
@@ -984,10 +981,11 @@ export default function App() {
     <div className="flex h-screen flex-col bg-[#121214] text-zinc-100 antialiased">
       <div className="flex min-h-0 flex-1">
         <aside className="flex w-72 shrink-0 flex-col border-r border-white/[0.08] bg-zinc-900">
-          <div className="flex h-16 items-center gap-2.5 px-5">
+          {/* Back to the landing page: same as Switch Account, all vault data stays. */}
+          <button type="button" onClick={() => setAccount(null)} aria-label={`ClearVault · ${t.lp.backHome}`} title={t.lp.backHome} className="flex h-16 items-center gap-2.5 px-5 text-left">
             <span className="rounded-full bg-white px-2.5 py-1 text-xs font-bold tracking-tight text-zinc-950">CV</span>
             <span className="text-base font-bold tracking-tight text-white">ClearVault</span>
-          </div>
+          </button>
 
           <nav className="space-y-1 px-3" aria-label="Modules">
             {nav.map(({ id, label, icon: Icon }, i) => (
@@ -1954,122 +1952,6 @@ function SettingsModal({ account, onClose, onSave }: { account: Account; onClose
         </div>
       </form>
     </Modal>
-  );
-}
-
-// ---- Onboarding --------------------------------------------------------------
-
-function Onboarding({
-  saved,
-  onCreate,
-  onReset,
-  onLoadDemo,
-}: {
-  saved: Account[];
-  onCreate: (account: Account) => void;
-  onReset: () => void;
-  onLoadDemo: () => void;
-}) {
-  const { t } = useLang();
-  const x = useX();
-  const [role, setRole] = useState<UserRole>('LABEL_AR');
-  const [name, setName] = useState('');
-  const [entity, setEntity] = useState<Entity>('SRL');
-
-  const quickDemo = () => {
-    const { demo } = ROLE_CARDS.find((c) => c.role === role) ?? ROLE_CARDS[0];
-    setName(demo.name);
-    setEntity(demo.entity);
-  };
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    if (name.trim()) onCreate({ name: name.trim(), role, entity, taxId: '', regime: DEFAULT_REGIME[entity], prefs: DEFAULT_PREFS });
-  };
-
-  return (
-    <div className="grid min-h-screen place-items-center bg-[#121214] px-6 py-12 text-zinc-100 antialiased">
-      <form onSubmit={submit} className="cv-fade w-full max-w-2xl rounded-2xl border border-white/[0.08] bg-[#18181B] p-8">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <span className="rounded-full bg-white px-2.5 py-1 text-xs font-bold tracking-tight text-zinc-950">CV</span>
-            <span className="text-base font-bold tracking-tight text-white">ClearVault</span>
-          </div>
-          <LangSwitch />
-        </div>
-        <h1 className="mt-6 text-2xl font-bold tracking-tight text-white">{t.createAccountTitle}</h1>
-        <p className="mt-1 text-sm text-zinc-400">{t.createAccountSub}</p>
-
-        {saved.length > 0 && (
-          <div className="mt-5">
-            <p className="text-xs font-medium text-zinc-400">{x.savedAccounts}</p>
-            <ul className="mt-1.5 flex flex-wrap gap-2">
-              {saved.map((a) => (
-                <li key={`${a.role}:${a.name}`}>
-                  <button type="button" onClick={() => onCreate(a)} className={`inline-flex items-center gap-2 ${GHOST_BTN}`}>
-                    {x.continueAs}: <span className="font-semibold text-white">{a.name}</span>
-                    <RoleBadge role={a.role} />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-
-        <div role="radiogroup" aria-label="Account role" className="mt-6 grid gap-3 sm:grid-cols-2">
-          {ROLE_CARDS.map(({ role: value, title, blurb, icon: Icon }) => (
-            <button
-              key={value}
-              type="button"
-              role="radio"
-              aria-checked={role === value}
-              onClick={() => setRole(value)}
-              className={`rounded-2xl border p-5 text-left transition-colors ${
-                role === value ? 'border-[#2563EB] bg-[#2563EB]/10' : 'border-white/[0.08] bg-[#121214] hover:border-white/20'
-              }`}
-            >
-              <Icon className={`size-5 ${role === value ? 'text-blue-400' : 'text-zinc-400'}`} />
-              <p className="mt-3 text-[15px] font-semibold text-white">{t[title]}</p>
-              <p className="mt-1 text-sm text-zinc-400">{t[blurb]}</p>
-            </button>
-          ))}
-        </div>
-
-        <label className="mt-6 block">
-          <span className="text-xs font-medium text-zinc-400">{t.nameField}</span>
-          <input value={name} onChange={(e) => setName(e.target.value)} required autoComplete="organization" className={INPUT} />
-        </label>
-
-        <div className="mt-5">
-          <p id="entity-label" className="text-xs font-medium text-zinc-400">
-            {t.entityField}
-          </p>
-          <div role="radiogroup" aria-labelledby="entity-label" className="mt-1.5 flex gap-2">
-            {(['INDIVIDUAL', 'PFA', 'SRL'] as const).map((value) => (
-              <button key={value} type="button" role="radio" aria-checked={entity === value} onClick={() => setEntity(value)} className={chip(entity === value)}>
-                {entityLabel(t, value)}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="mt-8 flex items-center justify-between gap-3 border-t border-white/[0.08] pt-6">
-          <div className="flex items-center gap-3">
-            <button type="button" onClick={quickDemo} className={`${GHOST_BTN} px-4 py-2 text-sm`}>
-              {t.quickDemo}
-            </button>
-            <button type="button" onClick={onLoadDemo} className="text-xs font-medium text-blue-300 hover:text-blue-200">
-              {x.loadDemo}
-            </button>
-            <button type="button" onClick={onReset} className="text-xs text-zinc-500 hover:text-zinc-300">
-              {x.resetDemo}
-            </button>
-          </div>
-          <button type="submit" className={COBALT_BTN}>
-            {t.createAccount}
-          </button>
-        </div>
-      </form>
-    </div>
   );
 }
 
