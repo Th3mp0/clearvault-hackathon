@@ -19,7 +19,7 @@ export interface FingerprintComparison {
 
 export interface TimestampAttestation {
   scheme: 'clearvault-signed-chain-v1';
-  trustLevel: 'self_attested';
+  trustLevel: 'rfc3161_tsa' | 'self_attested';
   bundleDigest: string;
   clientTime: string;
   serverTime: string | null;
@@ -27,6 +27,10 @@ export interface TimestampAttestation {
   entryDigest: string;
   signature: string;
   publicKeyJwk: JsonWebKey;
+  // Câmpuri noi RFC 3161 TSA (prezente când trustLevel === 'rfc3161_tsa')
+  tsaAuthority?: string;
+  tsaTokenBase64?: string;
+  tsaCertifiedTime?: string;
 }
 
 export interface AudioVerificationInput {

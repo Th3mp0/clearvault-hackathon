@@ -8,7 +8,10 @@ export default defineConfig({
   // Dev: /api goes to clearvault-backend. In production set VITE_API_URL (catalogscan falls back to '' = same origin).
   server: {
     proxy: {
-      '/api': { target: 'http://localhost:8787', changeOrigin: true },
+      '/api': {
+        target: 'http://localhost:8787', changeOrigin: true, timeout: 60_000,
+        proxyTimeout: 60_000,
+      },
     },
   },
 })
