@@ -1,6 +1,6 @@
 import { Component, createContext, lazy, Suspense, useContext, useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type MouseEvent, type ReactNode } from 'react';
-import { Bell, Briefcase, Radar, Columns2, Disc3, FlaskConical, Pause, Play, Plus, Settings, Upload, X } from 'lucide-react';
-import AudioEngineAndTracer, { registerStemFiles, transport, type WatermarkPrefs } from './components/AudioEngineAndTracer';
+import { Bell, Briefcase, ChevronRight, Radar, Columns2, Disc3, FlaskConical, Pause, Play, Plus, Search, Settings, ShieldCheck, Upload, X } from 'lucide-react';
+import AudioEngineAndTracer, { Artwork, fmt, registerStemFiles, stemFilesFor, transport, type WatermarkPrefs } from './components/AudioEngineAndTracer';
 import type { AudioVerificationResult } from './components/ProofLab/interfaces';
 import type { CastingBrief, LicenseReceipt, PitchSubmission, StemTrack, UserRole } from './types';
 import { readCertificate } from './services/externalRecognitionAdapter';
@@ -348,17 +348,20 @@ const NAV = [
 
 type Filter = {
   id: string;
-  label: 'allPitches' | 'c2paVerified' | 'needsReview' | 'aiQuarantined' | 'protectedF' | 'masterUnlocked';
-  test: (s: PitchSubmission, unlocked: boolean, proof: boolean) => boolean;
+  label: (t: T) => string;
+  test: (s: PitchSubmission, unlocked: boolean, proof: boolean, negotiating: boolean) => boolean;
 };
 
+// Same rule as the studio banner's "awaiting review" count (with auto-flag on): quarantined, or no C2PA and no local proof.
+const awaitingReview = (s: PitchSubmission, proof: boolean) => s.status !== 'CLEARED' && (s.isAiQuarantined || (!s.c2paVerified && !proof));
 const FILTERS: Filter[] = [
-  { id: 'all', label: 'allPitches', test: () => true },
-  { id: 'c2pa', label: 'c2paVerified', test: (s) => s.c2paVerified },
-  { id: 'review', label: 'needsReview', test: (s, _u, proof) => s.status !== 'CLEARED' && clearanceOf(s, proof) === 'review' },
-  { id: 'ai', label: 'aiQuarantined', test: (s) => s.isAiQuarantined },
-  { id: 'protected', label: 'protectedF', test: (s, unlocked) => s.status !== 'CLEARED' && !unlocked },
-  { id: 'unlocked', label: 'masterUnlocked', test: (s, unlocked) => s.status === 'CLEARED' || unlocked },
+  { id: 'all', label: (t) => t.lc.fAll, test: () => true },
+  { id: 'review', label: (t) => t.lc.fAwaiting, test: (s, _u, proof) => awaitingReview(s, proof) },
+  { id: 'c2pa', label: (t) => t.c2paVerified, test: (s) => s.c2paVerified },
+  { id: 'ai', label: (t) => t.lc.fFlagged, test: (s) => s.isAiQuarantined },
+  { id: 'negotiation', label: (t) => t.lc.fNegotiation, test: (_s, _u, _p, negotiating) => negotiating },
+  { id: 'protected', label: (t) => t.protectedF, test: (s, unlocked) => s.status !== 'CLEARED' && !unlocked },
+  { id: 'unlocked', label: (t) => t.masterUnlocked, test: (s, unlocked) => s.status === 'CLEARED' || unlocked },
 ];
 
 // Lower = reviewed first: quarantined, then unverified, then verified, then cleared.
@@ -682,7 +685,8 @@ export default function App() {
   const [audit, setAudit] = useState(() => load<Record<string, AuditEntry[]>>(KEYS.audit, {}));
   const [offers, setOffers] = useState(() => parseOffers(load<unknown[]>(KEYS.offers, SEED_OFFERS)));
   const [compareIds, setCompareIds] = useState<string[]>([]);
-  const [panel, setPanel] = useState<'inbox' | 'settings' | 'compare' | null>(null);
+  const [panel, setPanel] = useState<'inbox' | 'settings' | 'compare' | 'negotiate' | null>(null);
+  const [query, setQuery] = useState('');
   const incomingIdx = useRef(0);
   const [toast, setToast] = useState<string | null>(null);
   const [tour, setTour] = useState<number | null>(null);
@@ -922,7 +926,7 @@ export default function App() {
   // Artists only hear about their own pitches; labels see the whole vault. Neither side is notified of its own offers.
   const myEvents = (isLabel ? events : events.filter((e) => e.who === account.name)).filter((e) => e.actor !== role);
   const unread = myEvents.filter((e) => !e.read).length;
-  const awaitingReview = submissions.filter(
+  const awaitingCount = submissions.filter(
     (s) => s.status !== 'CLEARED' && (s.isAiQuarantined || (account.prefs.autoFlag && !s.c2paVerified && !proofOk[s.id])),
   ).length;
   // The live negotiation of the active track, else its last declined one (so the decline stays visible).
@@ -1058,9 +1062,32 @@ export default function App() {
 
         <div className="flex min-w-0 flex-1 flex-col">
           <header className="flex h-16 shrink-0 items-center justify-between border-b border-white/[0.08] bg-[#121214] bg-[linear-gradient(to_right,rgba(255,255,255,0.035)_1px,transparent_1px),linear-gradient(to_right,rgba(255,255,255,0.07)_1px,transparent_1px)] bg-[size:24px_100%,96px_100%] px-8">
-            <h1 className="text-lg font-bold tracking-tight text-white">{t[NAV.find((n) => n.id === view)!.label[account.role]]}</h1>
-            <div className="flex items-center gap-2">
-              {activeTrack && <StatusPill s={activeTrack} proof={proofOk[activeTrack.id]} className="px-2.5 py-1 text-xs" />}
+            <h1 className="shrink-0 text-lg font-bold tracking-tight text-white">{t[NAV.find((n) => n.id === view)!.label[account.role]]}</h1>
+            {isLabel && (
+              <label className="relative mx-6 flex max-w-md flex-1 items-center">
+                <Search aria-hidden="true" className="pointer-events-none absolute left-3 size-4 text-zinc-500" />
+                <input
+                  type="search"
+                  value={query}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    setView('catalog');
+                  }}
+                  placeholder={t.lc.search}
+                  aria-label={t.lc.searchAria}
+                  className="w-full rounded-full border border-white/[0.08] bg-[#15171E] py-2 pr-4 pl-9 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/40 focus:outline-none"
+                />
+              </label>
+            )}
+            <div className="flex shrink-0 items-center gap-2">
+              {isLabel ? (
+                <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#10B981]/25 bg-[#10B981]/10 px-2.5 py-1 text-xs font-medium text-[#10B981] tabular-nums">
+                  <ShieldCheck aria-hidden="true" className="size-3.5" />
+                  {t.lc.c2paVault(submissions.filter((s) => s.c2paVerified).length, submissions.length)}
+                </span>
+              ) : (
+                activeTrack && <StatusPill s={activeTrack} proof={proofOk[activeTrack.id]} className="px-2.5 py-1 text-xs" />
+              )}
               <LangSwitch />
               <button type="button" onClick={() => setPanel('inbox')} aria-label={`${t.notifications} (${unread})`} className={ICON_BTN}>
                 <Bell className="size-4" />
@@ -1096,15 +1123,16 @@ export default function App() {
               <>
                 <ContextBanner
                   account={account}
-                  text={isLabel ? t.bannerLabel(submissions.length, awaitingReview) : t.bannerArtist(castings.length)}
+                  secure={!isLabel}
+                  text={isLabel ? t.lc.studioSub(submissions.length, awaitingCount) : t.bannerArtist(castings.length)}
                   action={
                     isLabel ? (
-                      <button type="button" onClick={() => void simulateUpload()} className={`inline-flex items-center gap-1.5 ${GHOST_BTN} bg-black/30`}>
+                      <button type="button" onClick={() => void simulateUpload()} className={`inline-flex items-center gap-1.5 ${GHOST_BTN} bg-white/[0.04]`}>
                         <Upload className="size-3.5" />
                         {t.simulateUpload}
                       </button>
                     ) : (
-                      <button type="button" onClick={() => setView('casting')} className={`${GHOST_BTN} bg-black/30`}>
+                      <button type="button" onClick={() => setView('casting')} className={`${GHOST_BTN} bg-white/[0.04]`}>
                         {t.navLabArtist}
                       </button>
                     )
@@ -1121,12 +1149,18 @@ export default function App() {
                     onCreateCasting={(c) => setCastings((prev) => [c, ...prev])}
                     review={review}
                     onCompare={() => setPanel('compare')}
+                    query={query}
+                    offers={offers}
+                    audit={audit}
+                    onNegotiate={(id) => {
+                      selectTrack(id);
+                      setPanel('negotiate');
+                    }}
                     {...listProps}
                   />
                 ) : (
                   <ArtistCastings account={account} castings={castings} tracks={submissions} proofOk={proofOk} onSubmitPitch={submitPitch} {...listProps} />
                 )}
-                {negotiationPanel && <div className="mx-auto max-w-5xl px-8 pb-8">{negotiationPanel}</div>}
               </>
             ) : (
               <ModuleBoundary key={`${view}-${activeTrack?.id ?? ''}`}>
@@ -1222,6 +1256,11 @@ export default function App() {
             setPanel(null);
           }}
         />
+      )}
+      {panel === 'negotiate' && activeTrack && negotiationPanel && (
+        <Modal title={t.lc.negotiateTitle(activeTrack.title)} onClose={() => setPanel(null)} wide>
+          {negotiationPanel}
+        </Modal>
       )}
       {panel === 'settings' && <SettingsModal account={account} onClose={() => setPanel(null)} onSave={setAccount} />}
       {toast && (
@@ -1401,35 +1440,35 @@ function MoodBadge({ mood }: { mood: Mood }) {
 }
 
 function TourBanner({ step, onStep, onClose }: { step: number; onStep: (i: number) => void; onClose: () => void }) {
+  const { t } = useLang();
   const x = useX();
   return (
-    <div className="mx-auto mt-6 max-w-5xl rounded-2xl border border-[#2563EB]/40 bg-[#18181B] px-5 py-4">
-      <div className="flex items-center justify-between gap-3">
-        <p className="text-sm font-semibold text-white">{x.tourTitle}</p>
-        <button type="button" onClick={onClose} className="text-xs text-zinc-400 hover:text-white">
-          {x.tourDone}
-        </button>
-      </div>
-      <ol className="mt-3 grid gap-2 sm:grid-cols-3">
+    <div className="mx-auto mt-6 flex max-w-6xl flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-white/[0.08] bg-[#15171E] px-4 py-2.5">
+      <p className="shrink-0 text-xs font-semibold text-white">{x.tourTitle}</p>
+      <ol className="flex flex-1 flex-wrap items-center justify-center gap-1">
         {x.tourSteps.map((label, i) => (
-          <li key={label}>
+          <li key={label} className="flex items-center gap-1">
+            {i > 0 && <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 text-zinc-600" />}
             <button
               type="button"
               onClick={() => onStep(i)}
               aria-current={i === step ? 'step' : undefined}
-              className={`flex h-full w-full items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left text-xs transition-colors ${
-                i < step ? 'border-emerald-500/20 bg-emerald-500/10 text-emerald-100' : i === step ? 'border-[#2563EB]/60 bg-[#2563EB]/10 text-white' : 'border-white/[0.08] text-zinc-400 hover:border-white/20'
+              className={`inline-flex items-center gap-2 rounded-lg px-2.5 py-1 text-left text-xs transition-colors ${
+                i === step ? 'bg-[#2563EB]/15 text-white ring-1 ring-[#2563EB]/50' : i < step ? 'text-emerald-300 hover:bg-white/[0.04]' : 'text-zinc-400 hover:bg-white/[0.04] hover:text-white'
               }`}
             >
               <span className={`grid size-5 shrink-0 place-items-center rounded-full font-mono text-[11px] font-bold ${i === step ? 'bg-[#2563EB] text-white' : 'bg-white/10'}`}>
                 {i < step ? '✓' : i + 1}
               </span>
-              <span className="flex-1">{label}</span>
-              {i === step && <span className="font-semibold text-blue-300">{x.tourGo} →</span>}
+              {label}
+              {i === step && <span className="font-semibold text-blue-300">({t.lc.tourActive})</span>}
             </button>
           </li>
         ))}
       </ol>
+      <button type="button" onClick={onClose} className="shrink-0 rounded-full px-2.5 py-1 text-xs text-zinc-400 hover:bg-white/[0.06] hover:text-white">
+        {x.tourDone}
+      </button>
     </div>
   );
 }
@@ -1585,22 +1624,20 @@ function StatusPill({ s, proof = false, className = 'px-2 py-0.5 text-[11px]' }:
   return <span className={`shrink-0 rounded-full border font-medium ${className} ${style}`}>{label}</span>;
 }
 
-function ContextBanner({ account, text, action }: { account: Account; text: string; action: ReactNode }) {
+// `secure`: show the separate "vault encrypted" line (the label's text already ends with it).
+function ContextBanner({ account, text, action, secure = true }: { account: Account; text: string; action: ReactNode; secure?: boolean }) {
   const { t } = useLang();
   return (
-    <div
-      className="mx-auto mt-6 flex max-w-5xl items-center justify-between gap-4 rounded-2xl border border-white/[0.08] bg-cover bg-center px-6 py-5"
-      style={{ backgroundImage: `url(${import.meta.env.BASE_URL}images/vault-banner.svg)` }}
-    >
-      <div className="min-w-0">
-        <p className="text-sm font-semibold text-white">
-          {account.name} · {entityLabel(t, account.entity)}
-        </p>
-        <p className="mt-0.5 text-xs text-zinc-300 tabular-nums">{text}</p>
-        <p className="mt-2 inline-flex items-center gap-1.5 text-[11px] text-emerald-300">
-          <span aria-hidden className="cv-pulse size-1.5 rounded-full bg-emerald-400" />
-          {t.vaultSecure}
-        </p>
+    <div className="mx-auto mt-6 flex max-w-6xl items-center justify-between gap-4 rounded-xl border border-white/[0.08] bg-[#15171E] px-5 py-4">
+      <div className="flex min-w-0 items-start gap-2.5">
+        <span aria-hidden className="cv-pulse mt-1.5 size-1.5 shrink-0 rounded-full bg-emerald-400" />
+        <div className="min-w-0">
+          <p className="text-sm font-semibold text-white">
+            {account.name} · {entityLabel(t, account.entity)}
+          </p>
+          <p className="mt-0.5 text-xs text-zinc-400 tabular-nums">{text}</p>
+          {secure && <p className="mt-1 text-[11px] text-emerald-300">{t.vaultSecure}</p>}
+        </div>
       </div>
       <div className="shrink-0">{action}</div>
     </div>
@@ -2182,6 +2219,167 @@ type ListProps = { activeId: string | null; onSelect: (id: string) => void; onOp
 
 // ---- Label: Castings & Catalog ---------------------------------------------
 
+// Duration from the file's metadata, cached per URL, so every row shows it before it is played.
+const durations = new Map<string, number>();
+function useDuration(url?: string) {
+  const [d, setD] = useState(() => (url && durations.get(url)) || 0);
+  useEffect(() => {
+    if (!url || durations.has(url)) return;
+    const a = new Audio();
+    a.preload = 'metadata';
+    a.onloadedmetadata = () => {
+      if (!Number.isFinite(a.duration)) return;
+      durations.set(url, a.duration);
+      setD(a.duration);
+    };
+    a.src = url;
+    return () => {
+      a.onloadedmetadata = null;
+    };
+  }, [url]);
+  return d;
+}
+
+function StudioPitchRow({
+  s,
+  brief,
+  active,
+  review,
+  offers,
+  audits,
+  onSelect,
+  onOpen,
+  onNegotiate,
+}: {
+  s: PitchSubmission;
+  brief?: CastingBrief;
+  active: boolean;
+  review: Review;
+  offers: ModularCounterOffer[];
+  audits: number;
+  onSelect: (id: string) => void;
+  onOpen: (id: string, view: View) => void;
+  onNegotiate: (id: string) => void;
+}) {
+  const { t } = useLang();
+  const x = useX();
+  const pkg = useContext(PackagesCtx)[s.id];
+  const fx = useContext(ForensicsCtx)[s.id];
+  const player = useSyncExternalStore(transport.subscribe, transport.getSnapshot);
+  const fileDuration = useDuration(s.audioUrl);
+  const current = player.trackId === s.id;
+  const isPlaying = current && player.playing;
+  const duration = current && player.duration ? player.duration : fileDuration;
+  const played = current && player.duration ? Math.round((player.position / player.duration) * WAVE_BARS) : 0;
+  const proof = !!review.proofOk[s.id];
+  const clearance = clearanceOf(s, proof);
+  const mine = offers.filter((o) => o.pitchId === s.id);
+  const offer = activeOfferFor(offers, s.id);
+  const status =
+    s.status === 'CLEARED'
+      ? t.lc.cleared
+      : s.isAiQuarantined
+        ? t.lc.flagged
+        : offer?.status === 'ACCEPTED_INTO_ESCROW'
+          ? t.lc.inEscrow
+          : offer
+            ? t.lc.negotiating
+            : awaitingReview(s, proof)
+              ? t.lc.awaiting
+              : t.lc.ready;
+  const source = stemFilesFor(s.audioUrl) ? t.lc.stemFiles : s.audioUrl ? t.lc.masterSplit : t.lc.stemSynth;
+
+  return (
+    <li
+      aria-label={s.title}
+      className={`cv-fade grid items-center gap-x-5 gap-y-3 rounded-xl border bg-[#15171E] p-4 transition-colors md:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_11rem] ${
+        active ? 'border-[#2563EB]/50' : 'border-white/[0.08] hover:border-white/20'
+      }`}
+    >
+      <div className="flex min-w-0 items-center gap-3">
+        <button
+          type="button"
+          onClick={() => {
+            onSelect(s.id);
+            transport.request(s.id, { toggle: true });
+          }}
+          aria-label={`${isPlaying ? 'Pause' : 'Play'} ${s.title}`}
+          className={`grid size-11 shrink-0 place-items-center rounded-full text-white transition active:scale-95 ${
+            isPlaying ? 'bg-[#2563EB] hover:bg-[#1D4ED8]' : 'bg-white/[0.06] ring-1 ring-white/10 hover:bg-white/[0.12]'
+          }`}
+        >
+          {isPlaying ? <Pause className="size-4 fill-current" /> : <Play className="size-4 translate-x-px fill-current" />}
+        </button>
+        <div className="min-w-0">
+          <h3 className="break-words text-[15px] font-bold text-white">{s.title}</h3>
+          <p className="break-words text-xs font-medium text-[#4F86F7]">
+            {s.creatorName} · {entityLabel(t, s.entityType)}
+          </p>
+          <p className="text-xs text-zinc-400 tabular-nums">
+            {s.bpm || '—'} BPM · {source}
+          </p>
+        </div>
+      </div>
+
+      <div className="min-w-0">
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            aria-label={t.lc.seek(s.title)}
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              onSelect(s.id);
+              transport.request(s.id, { at: (e.clientX - r.left) / r.width });
+            }}
+            className="flex h-10 min-w-0 flex-1 cursor-pointer items-center gap-[2px]"
+          >
+            {waveform(s.sha256Hash).map((h, i) => (
+              <span key={i} style={{ height: `${h}%` }} className={`flex-1 rounded-[1px] ${i < played ? 'bg-[#3B82F6]' : 'bg-white/20'}`} />
+            ))}
+          </button>
+          <span className="w-9 shrink-0 text-right text-xs text-zinc-400 tabular-nums">{duration ? fmt(duration) : '--:--'}</span>
+        </div>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
+            <StatusPill s={s} proof={proof} />
+            {!s.isAiQuarantined && <span className={PILL}>{s.sampleDeclaration === 'licensed' ? t.lc.licensed : t.lc.original}</span>}
+            <span className="ml-1 font-bold text-white tabular-nums">{EUR.format(s.priceEur)}</span>
+            <span className="text-zinc-400">
+              · {status}
+              {isPlaying && <span className="text-blue-300"> · {t.lc.auditioning}</span>}
+            </span>
+          </div>
+          <p className="text-[11px] text-zinc-500 tabular-nums">
+            {t.lc.stats(s.stems.length, mine.reduce((n, o) => n + o.history.length, 0), audits)} · <span className="font-mono">{s.watermarkHexId}</span>
+          </p>
+        </div>
+        <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+          {brief && <MoodBadge mood={moodOf(brief.genre)} />}
+          <span className={`tabular-nums ${CLEARANCE_TONE[clearance]}`}>{clearance === 'quarantine' && fx?.unlicensed ? x.sampleLine : x.match(briefMatch(s, brief), clearance, s.stems.length, !!pkg)}</span>
+        </div>
+        {pkg && (
+          <div className="mt-1">
+            <PackageBadges pkg={pkg} />
+          </div>
+        )}
+        <ReviewControls s={s} review={review} />
+      </div>
+
+      <div className="flex flex-col gap-2">
+        <button type="button" onClick={() => onNegotiate(s.id)} className={`${GHOST_BTN} bg-white/[0.04]`}>
+          {t.lc.counter}
+        </button>
+        <button type="button" onClick={() => onOpen(s.id, 'ip')} className={`${GHOST_BTN} bg-white/[0.04]`}>
+          {t.lc.inspect}
+        </button>
+        <button type="button" onClick={() => onOpen(s.id, 'deals')} className="rounded-full bg-[#2563EB] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8]">
+          {t.lc.accept}
+        </button>
+      </div>
+    </li>
+  );
+}
+
 function LabelCatalog({
   labelName,
   castings,
@@ -2192,6 +2390,10 @@ function LabelCatalog({
   onCreateCasting,
   review,
   onCompare,
+  query,
+  offers,
+  audit,
+  onNegotiate,
   ...listProps
 }: ListProps & {
   labelName: string;
@@ -2203,6 +2405,10 @@ function LabelCatalog({
   onCreateCasting: (c: CastingBrief) => void;
   review: Review;
   onCompare: () => void;
+  query: string;
+  offers: ModularCounterOffer[];
+  audit: Record<string, AuditEntry[]>;
+  onNegotiate: (id: string) => void;
 }) {
   const { t } = useLang();
   const x = useX();
@@ -2210,33 +2416,38 @@ function LabelCatalog({
   const [briefId, setBriefId] = useState<string | null>(null);
   const [filterId, setFilterId] = useState('all');
   const [mood, setMood] = useState<Mood | null>(null);
-  const [query, setQuery] = useState('');
   const filter = FILTERS.find((f) => f.id === filterId) ?? FILTERS[0];
   const brief = castings.find((c) => c.id === briefId);
   const briefOf = (s: PitchSubmission) => castings.find((c) => c.id === s.briefId);
   const q = query.trim().toLowerCase();
-  const visible = tracks.filter((s) => {
+  const hit = (...v: string[]) => !q || v.some((s) => s.toLowerCase().includes(q));
+  const shownCastings = castings.filter((c) => hit(c.title, c.genre, c.labelName));
+  const negotiating = (s: PitchSubmission) => {
+    const o = activeOfferFor(offers, s.id);
+    return !!o && o.status !== 'ACCEPTED_INTO_ESCROW';
+  };
+  const passes = (f: Filter, s: PitchSubmission) => f.test(s, s.id === listProps.activeId && isUnlockedMaster, !!review.proofOk[s.id], negotiating(s));
+  // Brief, mood and search narrow the list first; the status pills count within that set.
+  const base = tracks.filter((s) => {
     const b = briefOf(s);
-    return (
-      (!brief || s.briefId === brief.id) &&
-      (!mood || (b && moodOf(b.genre) === mood)) &&
-      (!q || [s.title, s.creatorName, b?.title ?? '', b?.genre ?? ''].some((v) => v.toLowerCase().includes(q))) &&
-      filter.test(s, s.id === listProps.activeId && isUnlockedMaster, !!review.proofOk[s.id])
-    );
+    return (!brief || s.briefId === brief.id) && (!mood || (b && moodOf(b.genre) === mood)) && hit(s.title, s.creatorName, b?.title ?? '', b?.genre ?? '');
   });
+  const visible = base.filter((s) => passes(filter, s));
+  const maxCount = Math.max(1, ...castings.map((c) => tracks.filter((s) => s.briefId === c.id).length));
+  const select = 'rounded-full border border-white/[0.08] bg-[#15171E] px-3 py-1 text-xs text-zinc-200 [color-scheme:dark]';
 
   return (
-    <div className="mx-auto max-w-5xl px-8 py-8">
+    <div className="mx-auto max-w-6xl px-8 py-8">
       <div className="flex items-center justify-between gap-4">
-        <h2 className="text-3xl font-bold tracking-tight text-white">{t.activeCastings}</h2>
+        <h2 className="text-2xl font-bold tracking-tight text-white">{t.activeCastings}</h2>
         <button type="button" onClick={() => setCreating(true)} className={`inline-flex items-center gap-1.5 ${COBALT_BTN}`}>
           <Plus className="size-4" />
           {t.createCasting}
         </button>
       </div>
 
-      <ul className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {castings.map((c) => {
+      <ul className="mt-5 grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {shownCastings.map((c) => {
           const count = tracks.filter((s) => s.briefId === c.id).length;
           return (
             <li key={c.id}>
@@ -2244,12 +2455,34 @@ function LabelCatalog({
                 type="button"
                 aria-pressed={c.id === briefId}
                 onClick={() => setBriefId((v) => (v === c.id ? null : c.id))}
-                className={`h-full w-full overflow-hidden rounded-2xl border p-4 text-left transition-colors ${
-                  c.id === briefId ? 'border-[#2563EB] bg-[#2563EB]/10' : 'border-white/[0.08] bg-[#18181B] hover:border-white/20'
+                className={`h-full w-full rounded-xl border p-4 text-left transition-colors ${
+                  c.id === briefId ? 'border-[#2563EB] bg-[#2563EB]/[0.07] ring-1 ring-[#2563EB]' : 'border-white/[0.08] bg-[#15171E] hover:border-white/20'
                 }`}
               >
-                <CastingMeta c={c} />
-                <p className="mt-3 text-xs text-zinc-400 tabular-nums">{t.pitchesReceived(count)}</p>
+                <div className="flex gap-3">
+                  <Artwork seed={c.id} />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="break-words text-xs font-semibold text-[#4F86F7]">{c.labelName}</p>
+                      <MoodBadge mood={moodOf(c.genre)} />
+                    </div>
+                    <h3 className="mt-1 text-[15px] font-semibold text-white">{c.title}</h3>
+                    <p className="mt-0.5 break-words text-xs text-zinc-400">{c.genre}</p>
+                  </div>
+                </div>
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  <span className={PILL}>{EUR.format(c.budgetEur)}</span>
+                  <span className={PILL}>{c.targetBpm} BPM</span>
+                  <span className={PILL}>
+                    {t.due} {c.deadline}
+                  </span>
+                </div>
+                <div className="mt-3 flex items-center gap-3">
+                  <p className="shrink-0 text-xs text-zinc-400 tabular-nums">{t.pitchesReceived(count)}</p>
+                  <span aria-hidden="true" className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/[0.06]">
+                    <span className="block h-full rounded-full bg-[#2563EB] transition-[width]" style={{ width: `${(count / maxCount) * 100}%` }} />
+                  </span>
+                </div>
               </button>
             </li>
           );
@@ -2269,14 +2502,10 @@ function LabelCatalog({
             <X className="size-3" aria-hidden="true" />
           </button>
         )}
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2">
           <label className="flex items-center gap-2 text-xs text-zinc-400">
             {t.sortBy}
-            <select
-              value={prefs.sort}
-              onChange={(e) => onPrefs({ ...prefs, sort: e.target.value as Sort })}
-              className="rounded-full border border-white/15 bg-[#121214] px-3 py-1 text-xs text-zinc-200 [color-scheme:dark]"
-            >
+            <select value={prefs.sort} onChange={(e) => onPrefs({ ...prefs, sort: e.target.value as Sort })} className={select}>
               <option value="priority">{t.sortPriority}</option>
               <option value="newest">{t.sortNewest}</option>
               <option value="budget">{t.sortBudget}</option>
@@ -2292,60 +2521,79 @@ function LabelCatalog({
             <Columns2 className="size-3.5" />
             {x.compare} ({review.compareIds.length})
           </button>
-          <select
-            aria-label={t.reviewLayout}
-            value={prefs.layout}
-            onChange={(e) => onPrefs({ ...prefs, layout: e.target.value as Prefs['layout'] })}
-            className="rounded-full border border-white/15 bg-[#121214] px-3 py-1 text-xs text-zinc-200 [color-scheme:dark]"
-          >
-            <option value="cards">{t.layoutCards}</option>
-            <option value="compact">{t.layoutCompact}</option>
-          </select>
+          <div role="radiogroup" aria-label={t.reviewLayout} className="flex rounded-full border border-white/[0.08] bg-[#15171E] p-0.5 text-xs">
+            {(['cards', 'compact'] as const).map((l) => (
+              <button
+                key={l}
+                type="button"
+                role="radio"
+                aria-checked={prefs.layout === l}
+                onClick={() => onPrefs({ ...prefs, layout: l })}
+                className={`rounded-full px-3 py-1 transition-colors ${prefs.layout === l ? 'bg-[#2563EB] font-semibold text-white' : 'text-zinc-400 hover:text-white'}`}
+              >
+                {l === 'cards' ? t.layoutCards : t.layoutCompact}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
-      <div className="mt-4 flex flex-wrap items-center gap-2">
-        <input
-          type="search"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder={x.search}
-          aria-label={x.search}
-          className="w-64 rounded-full border border-white/15 bg-[#121214] px-4 py-1.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/40 focus:outline-none"
-        />
-        <div role="radiogroup" aria-label="Sonic mood" className="flex flex-wrap gap-1.5">
-          <button type="button" role="radio" aria-checked={mood === null} onClick={() => setMood(null)} className={chip(mood === null)}>
-            {x.allMoods}
-          </button>
-          {(Object.keys(MOODS) as Mood[]).map((m) => (
-            <button key={m} type="button" role="radio" aria-checked={mood === m} onClick={() => setMood(mood === m ? null : m)} className={`${chip(mood === m)} inline-flex items-center gap-1.5`}>
-              <span aria-hidden className="size-2 rounded-full" style={{ background: MOODS[m].color }} />
-              {MOODS[m].label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div role="radiogroup" aria-label="Filter pitches" className="mt-3 flex flex-wrap gap-2">
+      <div role="radiogroup" aria-label="Filter pitches" className="mt-4 flex flex-wrap gap-2">
         {FILTERS.map((f) => (
-          <button key={f.id} type="button" role="radio" aria-checked={f.id === filterId} onClick={() => setFilterId(f.id)} className={chip(f.id === filterId)}>
-            {t[f.label]}
+          <button key={f.id} type="button" role="radio" aria-checked={f.id === filterId} onClick={() => setFilterId(f.id)} className={`${chip(f.id === filterId)} tabular-nums`}>
+            {f.label(t)} ({base.filter((s) => passes(f, s)).length})
           </button>
         ))}
       </div>
 
-      <PitchList
-        tracks={visible}
-        review={review}
-        briefs={castings}
-        compact={prefs.layout === 'compact'}
-        actions={[
-          { label: t.navIp, view: 'ip' },
-          { label: t.openEscrow, view: 'deals' },
-        ]}
-        empty={brief ? t.noMatchBrief(brief.title, t[filter.label]) : t.noMatch(t[filter.label])}
-        {...listProps}
-      />
+      <div role="radiogroup" aria-label="Sonic mood" className="mt-3 flex flex-wrap gap-1.5">
+        <button type="button" role="radio" aria-checked={mood === null} onClick={() => setMood(null)} className={chip(mood === null)}>
+          {x.allMoods}
+        </button>
+        {(Object.keys(MOODS) as Mood[]).map((m) => (
+          <button key={m} type="button" role="radio" aria-checked={mood === m} onClick={() => setMood(mood === m ? null : m)} className={`${chip(mood === m)} inline-flex items-center gap-1.5`}>
+            <span aria-hidden className="size-2 rounded-full" style={{ background: MOODS[m].color }} />
+            {MOODS[m].label}
+          </button>
+        ))}
+      </div>
+
+      {prefs.layout === 'compact' ? (
+        <PitchList
+          tracks={visible}
+          review={review}
+          briefs={castings}
+          compact
+          actions={[
+            { label: t.lc.inspect, view: 'ip' },
+            { label: t.lc.accept, view: 'deals' },
+          ]}
+          empty={q ? t.lc.noMatchQuery(query.trim()) : brief ? t.noMatchBrief(brief.title, filter.label(t)) : t.noMatch(filter.label(t))}
+          {...listProps}
+        />
+      ) : (
+        <ul className="mt-4 space-y-3">
+          {visible.map((s) => (
+            <StudioPitchRow
+              key={s.id}
+              s={s}
+              brief={briefOf(s)}
+              active={s.id === listProps.activeId}
+              review={review}
+              offers={offers}
+              audits={audit[s.id]?.length ?? 0}
+              onSelect={listProps.onSelect}
+              onOpen={listProps.onOpen}
+              onNegotiate={onNegotiate}
+            />
+          ))}
+          {visible.length === 0 && (
+            <li className="px-3 py-10 text-sm text-zinc-400">
+              {q ? t.lc.noMatchQuery(query.trim()) : brief ? t.noMatchBrief(brief.title, filter.label(t)) : t.noMatch(filter.label(t))}
+            </li>
+          )}
+        </ul>
+      )}
 
       {creating && <CreateCastingModal labelName={labelName} onClose={() => setCreating(false)} onCreate={onCreateCasting} />}
     </div>
@@ -2433,7 +2681,7 @@ function ArtistCastings({
   const mine = tracks.filter((s) => s.creatorName === account.name);
 
   return (
-    <div className="mx-auto max-w-5xl px-8 py-8">
+    <div className="mx-auto max-w-6xl px-8 py-8">
       <div className="flex items-center justify-between gap-4">
         <h2 className="text-3xl font-bold tracking-tight text-white">{t.availableCastings}</h2>
         {castings.length > 0 && (

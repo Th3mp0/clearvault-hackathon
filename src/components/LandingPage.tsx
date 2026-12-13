@@ -235,8 +235,7 @@ export default function LandingPage({
       </main>
 
       <footer className="border-t border-white/[0.06]">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-6 py-5">
-          <p className="text-xs font-semibold tracking-wider text-zinc-400">{s.trusted}</p>
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-center gap-4 px-6 py-5">
           <ul className="flex flex-wrap items-center gap-x-5 gap-y-2">
             {s.trust.map((b, i) => {
               const Icon = TRUST_ICONS[i];
