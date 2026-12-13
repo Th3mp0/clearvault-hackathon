@@ -18,7 +18,8 @@ import {
 } from '../src/utils/lyricsSimilarity.ts';
 import { OSINT_TIMEOUT_MS, osintDorks, osintLookup } from '../src/services/lyricsOsint.ts';
 import { ANALYSIS_SR, analyzeStem, nullResidualDb, prepareReference } from '../src/utils/sampleForensicsEngine.ts';
-import { acceptOffer, balanceSplits, makeOffer, newNegotiation, offerGap, type Negotiation } from '../src/utils/dealMath.ts';
+import { balanceSplits } from '../src/utils/dealMath.ts';
+import { acceptOffer, counterOffer, createOffer, declineOffer, parseOffers, retainedAssets, type ModularCounterOffer, type NegotiationResult, type OfferRevisionSnapshot } from '../src/types/negotiation.ts';
 import { annexAJson, writeClearanceAnnex, type SampleClearanceAnnex } from '../src/utils/clearanceAnnexPdf.ts';
 
 type Row = { suite: string; name: string; expected: string; actual: string; metrics: string; ms: number; pass: boolean; positive?: boolean; predicted?: boolean };
@@ -272,24 +273,44 @@ async function suite3() {
 
 // ================================ Suite 4 — counter-offer → escrow ================================
 async function suite4() {
-  await run('4 Escrow', 'Vocals + Lyrics €650 (Label) vs €1,500 (Artist) → accept', 'agreed, 100.0% split, manifest/PDF complete', () => {
-    let n: Negotiation = newNegotiation();
-    const step = (r: ReturnType<typeof makeOffer>) => {
+  await run('4 Escrow', 'Vocals + Lyrics €650 (Label) → Artist counters €1,000 → Label accepts', 'one round, closed, 100.0% split, manifest/PDF complete', () => {
+    const T = '2026-01-01T00:00:00.000Z';
+    const header = { pitchId: 'sub-001', trackTitle: 'Night Drive', trackBpm: 120, fromLabelName: 'Northbeam Records', fromLabelEntity: 'SRL', toArtistName: 'Andrei Pop', toArtistEntity: 'PFA', originalFullPriceEur: 1500 };
+    const rev = (authorRole: 'LABEL' | 'ARTIST', amountEur: number, over: Partial<OfferRevisionSnapshot> = {}): OfferRevisionSnapshot => ({
+      authorRole, authorName: authorRole === 'LABEL' ? header.fromLabelName : header.toArtistName, amountEur,
+      selectedAssets: { drums: false, bass: false, vocals: true, synth: false, lyrics: true }, rightsRegime: 'EXCLUSIVE_PARTIAL_BUYOUT',
+      splits: { leadCreator: 50, coProducer: 20, label: 30 }, note: '', timestamp: T, ...over,
+    });
+    let n: ModularCounterOffer;
+    const step = (r: NegotiationResult) => {
       if (!r.ok) throw new Error(r.error);
       n = r.next;
     };
-    step(makeOffer(n, { by: 'LABEL_AR', modules: ['Vocals', 'Lyrics'], amountEur: 650 }));
-    const twice = makeOffer(n, { by: 'LABEL_AR', modules: ['Vocals'], amountEur: 700 });
-    step(makeOffer(n, { by: 'CREATOR_B2B', modules: ['Vocals', 'Lyrics'], amountEur: 1500 }));
-    const gap = offerGap(n)!;
-    step(makeOffer(n, { by: 'LABEL_AR', modules: ['Vocals', 'Lyrics'], amountEur: 1000 }));
-    const own = acceptOffer(n, 'LABEL_AR');
-    step(acceptOffer(n, 'CREATOR_B2B')); // role switched Label → Artist, artist accepts
-    const after = makeOffer(n, { by: 'CREATOR_B2B', modules: ['Beat'], amountEur: 1 });
-    const bad = [makeOffer(newNegotiation(), { by: 'LABEL_AR', modules: [], amountEur: 5 }), makeOffer(newNegotiation(), { by: 'LABEL_AR', modules: ['Beat'], amountEur: Number.NaN }), acceptOffer(newNegotiation(), 'LABEL_AR')];
+    step(createOffer([], header, rev('LABEL', 650), 'offer-1'));
+    const dup = createOffer([n!], header, rev('LABEL', 700), 'offer-2'); // one live negotiation per pitch
+    const labelOwn = acceptOffer(n!, 'LABEL', T); // the label cannot accept its own offer
+    step(counterOffer(n!, rev('ARTIST', 1000))); // role switched Label → Artist: one structured counter
+    const second = counterOffer(n!, rev('ARTIST', 900));
+    const artistOwn = acceptOffer(n!, 'ARTIST', T);
+    step(acceptOffer(n!, 'LABEL', T)); // back to Label: accepts the counter into escrow
+    const after = declineOffer(n!, 'ARTIST', T);
+    const reopen = createOffer([n!], header, rev('LABEL', 700), 'offer-3'); // accepted deal stays the only live one
+    const fresh = createOffer([], header, rev('LABEL', 650), 'x');
+    const declined = fresh.ok ? declineOffer(fresh.next, 'ARTIST', T) : fresh;
+    const afterDecline = declined.ok && createOffer([declined.next], header, rev('LABEL', 800), 'offer-4').ok;
+    const bad = [
+      createOffer([], header, rev('LABEL', 5, { selectedAssets: { drums: false, bass: false, vocals: false, synth: false, lyrics: false } }), 'b1'),
+      createOffer([], header, rev('LABEL', Number.NaN), 'b2'),
+      createOffer([], header, rev('LABEL', 500, { splits: { leadCreator: 50, coProducer: 20, label: 20 } }), 'b3'),
+      createOffer([], header, rev('ARTIST', 500), 'b4'),
+    ];
+    const restored = parseOffers(JSON.parse(JSON.stringify([n!, { id: 'junk' }, null, 7])));
+    const gap = { gapEur: 1000 - 650, gapPct: ((1000 - 650) / 1000) * 100 };
+    const ok1 = n!.status === 'ACCEPTED_INTO_ESCROW' && n!.history.length === 2 && retainedAssets(n!.currentOffer.selectedAssets).join(',') === 'drums,bass,synth' && restored.length === 1 && restored[0].status === 'ACCEPTED_INTO_ESCROW';
+
     const splits = balanceSplits(47.5, 20, 30)!;
     const total = Math.round((splits.creator + splits.coProducer + splits.label) * 10) / 10;
-    const gross = n.agreedEur!;
+    const gross = n!.currentOffer.amountEur;
     const net = gross * 0.94;
     const annex: SampleClearanceAnnex = {
       auditedAt: new Date(0).toISOString(), status: 'Clear', score: 100, nullDb: -76.1, declaration: 'original', masterSha: 'a'.repeat(64),
@@ -300,7 +321,7 @@ async function suite4() {
     const hasUndefined = JSON.stringify(manifest, (_k, v) => (v === undefined ? '__UNDEF__' : v)).includes('__UNDEF__');
     const pdf = writeClearanceAnnex(new jsPDF(), annex, 'Night Drive · Andrei Pop · PFA').output();
     const ok =
-      gross === 1000 && !twice.ok && !own.ok && !after.ok && bad.every((r) => !r.ok) && Math.round(gap.gapEur) === 850 && total === 100 &&
+      gross === 1000 && ok1 && !dup.ok && !labelOwn.ok && !second.ok && !artistOwn.ok && !after.ok && !reopen.ok && afterDecline && bad.every((r) => !r.ok) && Math.round(gap.gapEur) === 350 && total === 100 &&
       !hasUndefined && /ANEXA A/.test(pdf) && !/undefined|NaN/.test(pdf) && balanceSplits(0, 0, 0) === null && balanceSplits(Number.NaN, 1, 1) === null;
     return { actual: `agreed €${gross} · gap €${gap.gapEur} (${gap.gapPct.toFixed(1)}%) · splits ${splits.creator}/${splits.coProducer}/${splits.label} = ${total}%`, metrics: `net €${net.toFixed(2)} · pdf ${pdf.length} B`, pass: ok };
   });

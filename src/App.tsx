@@ -6,11 +6,14 @@ import type { CastingBrief, PitchSubmission, StemTrack, UserRole } from './types
 import { setLang, useLang } from './i18n';
 import { DecisionControls, clearanceStatus, useForensicStrings, type AuditEntry, type ForensicRecord } from './components/SampleForensicsPanel';
 import type { SampleClearanceAnnex } from './utils/clearanceAnnexPdf';
+import ModularNegotiationPanel from './components/ModularNegotiationPanel';
+import { acceptOffer, activeOfferFor, counterOffer, createOffer, declineOffer, parseOffers, selectedAssets, type ModularCounterOffer, type NegotiationResult, type NegotiationRole } from './types/negotiation';
 import { SHOWCASE_AUDIO, SHOWCASE_FALLBACK_AUDIO, SHOWCASE_ID, showcaseSubmission } from './utils/showcaseCase';
 
 // The two heavy modules load on first visit, keeping them out of the initial bundle.
 const CastingAndProofLab = lazy(() => import('./components/CastingAndProofLab'));
 const DealEscrowAndLegal = lazy(() => import('./components/DealEscrowAndLegal'));
+const ArtistDealsAndPayouts = lazy(() => import('./components/ArtistDealsAndPayouts'));
 const PlagiarismForensicsLab = lazy(() => import('./components/PlagiarismForensicsLab'));
 const ShowcaseCase = lazy(() => import('./components/ShowcaseCase'));
 
@@ -22,10 +25,12 @@ type Regime = 'micro' | 'profit' | 'norm' | 'individual';
 type Prefs = { layout: 'cards' | 'compact'; sort: Sort; autoFlag: boolean; quarantineBelow: number; defaultDaw: string; defaultSplit: number; wm: WatermarkPrefs };
 type Account = { name: string; role: UserRole; entity: Entity; taxId: string; regime: Regime; prefs: Prefs };
 type RowAction = { label: string; view: View };
-type EventKind = 'upload' | 'quarantine' | 'review' | 'verified' | 'sealed';
+type EventKind = 'upload' | 'quarantine' | 'review' | 'verified' | 'sealed' | OfferEventKind;
+type OfferEventKind = 'offer' | 'counter' | 'offerAccepted' | 'offerDeclined';
 // `resolved`: a review/quarantine item that was triaged (approved or re-quarantined) and left the queue.
 // `note`: what the reviewer asked for (e.g. a missing licence certificate); the artist sees it in their inbox.
-type VaultEvent = { id: string; kind: EventKind; pitchId: string; title: string; who: string; at: number; read: boolean; resolved?: boolean; note?: string; sample?: boolean };
+// `actor`: the side that caused a negotiation event; it is hidden from that side's own inbox.
+type VaultEvent = { id: string; kind: EventKind; pitchId: string; title: string; who: string; at: number; read: boolean; resolved?: boolean; note?: string; sample?: boolean; actor?: NegotiationRole };
 type Tag = 'shortlist' | 'aiReview' | 'syncReady';
 type Review = {
   tags: Record<string, Tag[]>;
@@ -297,13 +302,15 @@ const KEYS = {
   forensics: 'cv_forensics',
   audit: 'cv_forensic_audit',
   lyricsWeights: 'cv_lyrics_weights', // written by utils/lyricsSimilarity; listed so reset and version bumps clear it
+  offers: 'clearvault_negotiations_v2', // modular negotiations, shared by the label and artist accounts
 } as const;
 
 // Bump when the saved shape or the seed scenario changes: older saves are dropped instead of half-loading.
-const STORE_VERSION = '3';
+const STORE_VERSION = '4';
 try {
   if (localStorage.getItem('cv_version') !== STORE_VERSION) {
     Object.values(KEYS).forEach((k) => localStorage.removeItem(k));
+    localStorage.removeItem('cv_modular_offers_v1'); // pre-v4 negotiations key
     localStorage.setItem('cv_version', STORE_VERSION);
   }
 } catch {
@@ -501,7 +508,7 @@ const SEED: PitchSubmission[] = [
     c2paVerified: true,
     isAiQuarantined: false,
     watermarkHexId: '0x7A3F19',
-    priceEur: 1500,
+    priceEur: 1800,
     splitPercent: 50,
     status: 'AUDITION',
     stems: stems('sub-001'),
@@ -546,9 +553,9 @@ const SEED: PitchSubmission[] = [
     id: 'sub-004',
     briefId: 'brief-001',
     title: 'Velvet Static',
-    creatorName: 'Mara Voss',
+    creatorName: 'Andrei Pop',
     entityType: 'PFA',
-    taxId: 'RO48812391',
+    taxId: 'RO41234567',
     bpm: 120,
     audioUrl: `${AUDIO}velvet-static_master.wav`,
     sha256Hash: '9e2d4a7c1b8f3e6d0a5c9b2f7e4d1a8c3b6f9e0d2a7c5b8f1e4d9a6c3b0f7e2d',
@@ -580,12 +587,46 @@ const newEvent = (kind: EventKind, p: Pick<PitchSubmission, 'id' | 'title' | 'cr
   at,
   read: false,
 });
+// Two seeded label offers to the demo artist (Andrei Pop): a full-track casting buyout and a lyrics-only modular offer.
+const ALL_ASSETS = { drums: true, bass: true, vocals: true, synth: true, lyrics: true };
+const LYRICS_ONLY = { drums: false, bass: false, vocals: false, synth: false, lyrics: true };
+const seedOffer = (p: PitchSubmission, label: string, amountEur: number, selected: typeof ALL_ASSETS, splits: ModularCounterOffer['currentOffer']['splits'], note: string, at: number): ModularCounterOffer => {
+  const timestamp = new Date(at).toISOString();
+  const rev = { authorRole: 'LABEL' as const, authorName: label, amountEur, selectedAssets: selected, rightsRegime: 'EXCLUSIVE_PARTIAL_BUYOUT' as const, splits, note, timestamp };
+  return {
+    id: `offer-${p.id}-seed`,
+    pitchId: p.id,
+    trackTitle: p.title,
+    trackBpm: p.bpm,
+    fromLabelName: label,
+    fromLabelEntity: 'SRL',
+    toArtistName: p.creatorName,
+    toArtistEntity: p.entityType,
+    originalFullPriceEur: p.priceEur,
+    currentOffer: rev,
+    history: [rev],
+    status: 'PENDING_ARTIST_REVIEW',
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  };
+};
+const SEED_OFFERS: ModularCounterOffer[] = [
+  seedOffer(SEED[0], 'Global Records', 1800, ALL_ASSETS, { leadCreator: 60, coProducer: 10, label: 30 }, 'Piesa a câștigat castingul nostru: cumpărăm piesa completă, toate stem-urile și versurile, la prețul integral.', SESSION_START - 3_000_000),
+  seedOffer(SEED[3], 'Northbeam Records', 650, LYRICS_ONLY, { leadCreator: 50, coProducer: 20, label: 30 }, 'Ne place enorm textul de la Velvet Static pentru un release intern. Oferim €650 pentru buyout exclusiv doar pe versuri; păstrezi 100% drepturile pe beat și voce.', SESSION_START - 10_000),
+];
+const offerEvent = (o: ModularCounterOffer): VaultEvent => ({
+  ...newEvent('offer', { id: o.pitchId, title: o.trackTitle, creatorName: o.toArtistName }, Date.parse(o.createdAt)),
+  actor: 'LABEL',
+  note: `€${o.currentOffer.amountEur} · ${selectedAssets(o.currentOffer.selectedAssets).join(' + ')}`,
+});
 const SEED_EVENTS: VaultEvent[] = [
+  offerEvent(SEED_OFFERS[1]),
   newEvent('upload', SEED[3], SESSION_START - 20_000),
   newEvent('review', SEED[2], SESSION_START - 30_000),
   newEvent('upload', SEED[2], SESSION_START - 40_000),
   newEvent('quarantine', SEED[1], SESSION_START - 60_000),
   newEvent('upload', SEED[1], SESSION_START - 120_000),
+  offerEvent(SEED_OFFERS[0]),
   newEvent('verified', SEED[0], SESSION_START - 3_600_000),
   newEvent('upload', SEED[0], SESSION_START - 3_700_000),
 ];
@@ -593,6 +634,7 @@ const SEED_EVENTS: VaultEvent[] = [
 export default function App() {
   const { t } = useLang();
   const x = useX();
+  const fstr = useForensicStrings();
   const [accounts, setAccounts] = useState(() => load<Account[]>(KEYS.accounts, []).map(withDefaults));
   const [account, setAccountState] = useState<Account | null>(() => {
     const s = load<Pick<Account, 'name' | 'role'> | null>(KEYS.session, null);
@@ -609,6 +651,7 @@ export default function App() {
   const [packages, setPackages] = useState(() => load<Record<string, UploadPackage>>(KEYS.packages, {}));
   const [forensics, setForensics] = useState(() => load<Record<string, ForensicRecord>>(KEYS.forensics, {}));
   const [audit, setAudit] = useState(() => load<Record<string, AuditEntry[]>>(KEYS.audit, {}));
+  const [offers, setOffers] = useState(() => parseOffers(load<unknown[]>(KEYS.offers, SEED_OFFERS)));
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [panel, setPanel] = useState<'inbox' | 'settings' | 'compare' | null>(null);
   const incomingIdx = useRef(0);
@@ -630,6 +673,7 @@ export default function App() {
   useEffect(() => save(KEYS.proof, proofOk), [proofOk]);
   useEffect(() => save(KEYS.forensics, forensics), [forensics]);
   useEffect(() => save(KEYS.audit, audit), [audit]);
+  useEffect(() => save(KEYS.offers, offers), [offers]);
   useEffect(() => save(KEYS.packages, JSON.parse(JSON.stringify(packages, (k, v: unknown) => (k === 'url' ? undefined : v)))), [packages]);
 
   // Signing in, or saving settings, upserts the account in the saved list (renames replace the old entry).
@@ -652,6 +696,7 @@ export default function App() {
     setPackages({});
     setForensics({});
     setAudit({});
+    setOffers(SEED_OFFERS);
     setCompareIds([]);
     setView('catalog');
   };
@@ -825,16 +870,65 @@ export default function App() {
   }
 
   const isLabel = account.role === 'LABEL_AR';
-  // Labels have no Proof of Human Authorship tab: any route there (inbox, row actions, account switch) lands in the IP Lab.
-  const view: View = isLabel && rawView === 'casting' ? 'ip' : rawView;
-  const nav = isLabel ? NAV.filter((n) => n.id !== 'casting') : NAV;
+  // Labels have no Proof of Human Authorship tab and artists no IP Lab: a route to the other role's tab (inbox, tour,
+  // row actions, account switch) lands on the IP Lab for labels and on Open Castings for artists.
+  const view: View = isLabel ? (rawView === 'casting' ? 'ip' : rawView) : rawView === 'ip' ? 'catalog' : rawView;
+  const nav = NAV.filter((n) => n.id !== (isLabel ? 'casting' : 'ip'));
   const listProps = { activeId, onSelect: selectTrack, onOpen: openModule };
-  // Artists only hear about their own pitches; labels see the whole vault.
-  const myEvents = isLabel ? events : events.filter((e) => e.who === account.name);
+  const role: NegotiationRole = isLabel ? 'LABEL' : 'ARTIST';
+  // Artists only hear about their own pitches; labels see the whole vault. Neither side is notified of its own offers.
+  const myEvents = (isLabel ? events : events.filter((e) => e.who === account.name)).filter((e) => e.actor !== role);
   const unread = myEvents.filter((e) => !e.read).length;
   const awaitingReview = submissions.filter(
     (s) => s.status !== 'CLEARED' && (s.isAiQuarantined || (account.prefs.autoFlag && !s.c2paVerified && !proofOk[s.id])),
   ).length;
+  // The live negotiation of the active track, else its last declined one (so the decline stays visible).
+  const negotiation = activeTrack ? (activeOfferFor(offers, activeTrack.id) ?? offers.filter((o) => o.pitchId === activeTrack.id).at(-1) ?? null) : null;
+  const applyOffer = (r: NegotiationResult, kind: OfferEventKind) => {
+    if (!r.ok) return r.error;
+    const o = r.next;
+    setOffers((prev) => (prev.some((p) => p.id === o.id) ? prev.map((p) => (p.id === o.id ? o : p)) : [...prev, o]));
+    pushEvents({ ...newEvent(kind, { id: o.pitchId, title: o.trackTitle, creatorName: o.toArtistName }), actor: role, note: `€${o.currentOffer.amountEur} · ${selectedAssets(o.currentOffer.selectedAssets).join(' + ')}` });
+    return null;
+  };
+  const revision = (d: Omit<ModularCounterOffer['currentOffer'], 'authorRole' | 'authorName' | 'timestamp'>) => ({ ...d, authorRole: role, authorName: account.name, timestamp: new Date().toISOString() });
+  const annexFor = (pitchId: string) => {
+    const tr = submissions.find((s) => s.id === pitchId);
+    return tr && toClearanceAnnex(tr, forensics[pitchId], audit[pitchId] ?? [], x, fstr);
+  };
+  // The label's side of the active track's deal: shown in Castings & Catalog and in Escrow & Legal.
+  const negotiationPanel = isLabel && activeTrack && (
+    <ModularNegotiationPanel
+      key={activeTrack.id}
+      track={activeTrack}
+      role={role}
+      accountName={account.name}
+      offer={negotiation}
+      onCreate={(d) =>
+        applyOffer(
+          createOffer(
+            offers,
+            {
+              pitchId: activeTrack.id,
+              trackTitle: activeTrack.title,
+              trackBpm: activeTrack.bpm,
+              fromLabelName: account.name,
+              fromLabelEntity: account.entity,
+              toArtistName: activeTrack.creatorName,
+              toArtistEntity: activeTrack.entityType,
+              originalFullPriceEur: activeTrack.priceEur,
+            },
+            revision(d),
+            `offer-${activeTrack.id}-${Date.now()}`,
+          ),
+          'offer',
+        )
+      }
+      onCounter={(d) => (negotiation ? applyOffer(counterOffer(negotiation, revision(d)), 'counter') : 'CLOSED')}
+      onAccept={() => negotiation && applyOffer(acceptOffer(negotiation, role, new Date().toISOString()), 'offerAccepted')}
+      onDecline={() => negotiation && applyOffer(declineOffer(negotiation, role, new Date().toISOString()), 'offerDeclined')}
+    />
+  );
   const compared = compareIds.map((id) => submissions.find((s) => s.id === id)).filter((s): s is PitchSubmission => !!s);
   const sorted = [...submissions].sort(SORTS[account.prefs.sort]);
 
@@ -988,6 +1082,7 @@ export default function App() {
                 ) : (
                   <ArtistCastings account={account} castings={castings} tracks={submissions} proofOk={proofOk} onSubmitPitch={submitPitch} {...listProps} />
                 )}
+                {negotiationPanel && <div className="mx-auto max-w-5xl px-8 pb-8">{negotiationPanel}</div>}
               </>
             ) : (
               <ModuleBoundary key={`${view}-${activeTrack?.id ?? ''}`}>
@@ -1005,7 +1100,7 @@ export default function App() {
               {isLabel && <ShowcaseCase track={activeTrack} onLoad={() => void loadShowcase()} />}
               <PlagiarismForensicsLab
                 key={activeTrack?.id}
-                tracks={isLabel ? submissions : submissions.filter((s) => s.creatorName === account.name)}
+                tracks={submissions}
                 track={activeTrack}
                 onSelect={selectTrack}
                 record={activeTrack ? forensics[activeTrack.id] : undefined}
@@ -1015,10 +1110,22 @@ export default function App() {
                 onSendToEscrow={sendToEscrow}
               />
               </>
+            ) : !isLabel ? (
+              <ArtistDealsAndPayouts
+                offers={offers.filter((o) => o.toArtistName === account.name)}
+                tracks={submissions}
+                annexFor={annexFor}
+                onCounter={(o, d) => applyOffer(counterOffer(o, revision(d)), 'counter')}
+                onAccept={(o) => applyOffer(acceptOffer(o, 'ARTIST', new Date().toISOString()), 'offerAccepted')}
+                onDecline={(o) => applyOffer(declineOffer(o, 'ARTIST', new Date().toISOString()), 'offerDeclined')}
+              />
             ) : (
               <>
               {activeTrack && <ClearanceBanner track={activeTrack} record={forensics[activeTrack.id]} audit={audit[activeTrack.id] ?? []} />}
+              {negotiationPanel && <div className="px-6 pt-6">{negotiationPanel}</div>}
               <DealEscrowAndLegal
+                key={negotiation?.status === 'ACCEPTED_INTO_ESCROW' ? negotiation.id : 'open'}
+                modularDeal={negotiation?.status === 'ACCEPTED_INTO_ESCROW' ? negotiation : undefined}
                 activeTrack={activeTrack}
                 sampleClearance={escrowAnnex}
                 availableTracks={submissions}
@@ -1103,11 +1210,14 @@ function downloadText(name: string, type: string, text: string) {
   setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
-// Forensic receipt in contract form: shared by the Escrow banner's Annex A PDF and the Escrow contract itself.
+// Forensic receipt in contract form: shared by the Escrow banner's Annex A PDF, the Escrow contract and the artist's deal exports.
 function useClearanceAnnex(track: PitchSubmission | null, record: ForensicRecord | undefined, audit: AuditEntry[]): SampleClearanceAnnex | undefined {
   const x = useX();
   const fstr = useForensicStrings();
-  if (!track || !record) return undefined;
+  return track ? toClearanceAnnex(track, record, audit, x, fstr) : undefined;
+}
+function toClearanceAnnex(track: PitchSubmission, record: ForensicRecord | undefined, audit: AuditEntry[], x: ReturnType<typeof useX>, fstr: ReturnType<typeof useForensicStrings>): SampleClearanceAnnex | undefined {
+  if (!record) return undefined;
   const st0 = clearanceStatus(track, record, audit);
   const label = st0 === 'none' ? x.clearanceNone : fstr.status[st0];
   return {
@@ -1461,8 +1571,23 @@ const EVENT_DOT: Record<EventKind, string> = {
   review: 'bg-amber-400',
   verified: 'bg-emerald-400',
   sealed: 'bg-emerald-400',
+  offer: 'bg-blue-400',
+  counter: 'bg-amber-400',
+  offerAccepted: 'bg-emerald-400',
+  offerDeclined: 'bg-zinc-500',
 };
-const EVENT_VIEW: Record<EventKind, View> = { upload: 'catalog', quarantine: 'casting', review: 'casting', verified: 'casting', sealed: 'deals' };
+const EVENT_VIEW: Record<EventKind, View> = {
+  upload: 'catalog',
+  quarantine: 'casting',
+  review: 'casting',
+  verified: 'casting',
+  sealed: 'deals',
+  offer: 'deals',
+  counter: 'deals',
+  offerAccepted: 'deals',
+  offerDeclined: 'deals',
+};
+const OFFER_KINDS: EventKind[] = ['offer', 'counter', 'offerAccepted', 'offerDeclined'];
 
 const ago = (at: number) => {
   const m = Math.round((Date.now() - at) / 60_000);
@@ -1485,6 +1610,14 @@ function eventLine(t: T, e: VaultEvent) {
       return t.evVerified(e.title);
     case 'sealed':
       return t.evSealed(e.title);
+    case 'offer':
+      return t.evOffer(e.title);
+    case 'counter':
+      return t.evCounter(e.title);
+    case 'offerAccepted':
+      return t.evOfferAccepted(e.title);
+    case 'offerDeclined':
+      return t.evOfferDeclined(e.title);
   }
 }
 
@@ -1528,7 +1661,7 @@ function Inbox({
   const groups = [
     { title: t.groupReview, items: events.filter((e) => (e.kind === 'quarantine' || e.kind === 'review') && !e.resolved) },
     { title: t.groupApproved, items: events.filter((e) => e.kind === 'verified' || e.kind === 'sealed') },
-    { title: t.groupActivity, items: events.filter((e) => e.kind === 'upload') },
+    { title: t.groupActivity, items: events.filter((e) => e.kind === 'upload' || OFFER_KINDS.includes(e.kind)) },
   ];
 
   return (

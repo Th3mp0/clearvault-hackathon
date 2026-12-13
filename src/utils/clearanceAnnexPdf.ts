@@ -16,7 +16,7 @@ export type SampleClearanceAnnex = {
 };
 
 // jsPDF's core fonts are WinAnsi: fold Romanian diacritics and drop anything else outside Latin-1.
-const safe = (v: string) =>
+export const safe = (v: string) =>
   v
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')

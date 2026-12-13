@@ -39,7 +39,7 @@ import { jsPDF } from 'jspdf';
 import { annexAJson, writeClearanceAnnex, type SampleClearanceAnnex } from '../utils/clearanceAnnexPdf';
 import JSZip from 'jszip';
 import { balanceSplits } from '../utils/dealMath';
-import ModularCounterOffer from './ModularCounterOffer';
+import { modularScopeJson, scopeLine, type ModularCounterOffer } from '../types/negotiation';
 import type { PitchSubmission } from '../types';
 
 export interface DealEscrowAndLegalProps {
@@ -51,6 +51,8 @@ export interface DealEscrowAndLegalProps {
   showTutorialByDefault?: boolean;
   /** Forensic sample-clearance receipt: Annex A of the contract PDF, the ZIP manifest and the JSON inspector. */
   sampleClearance?: SampleClearanceAnnex;
+  /** Accepted modular deal: its amount is the locked gross; its scope goes into the PDF recital, the manifest and the inspector. */
+  modularDeal?: ModularCounterOffer;
 }
 
 export type EntityKind = 'PFA' | 'SRL' | 'INDIVIDUAL';
@@ -1948,6 +1950,7 @@ export default function DealEscrowAndLegal({
   onTrackCleared,
   showTutorialByDefault = false,
   sampleClearance,
+  modularDeal,
 }: DealEscrowAndLegalProps) {
   const [localSelectedId, setLocalSelectedId] = useState<string | null>(null);
   const escrowTimerRef = useRef<number | null>(null);
@@ -1976,10 +1979,11 @@ export default function DealEscrowAndLegal({
   );
 
   // Step 2 state: Split allocations (target sum = 100.0%)
-  const [creatorSplit, setCreatorSplit] = useState<number>(50);
-  const [coProducerSplit, setCoProducerSplit] = useState<number>(20);
-  const [labelSplit, setLabelSplit] = useState<number>(30);
-  const [selectedPreset, setSelectedPreset] = useState<DealPresetId>('STANDARD_SYNC');
+  // An accepted modular deal seeds the split (the parent remounts this component when a deal is accepted).
+  const [creatorSplit, setCreatorSplit] = useState<number>(modularDeal?.currentOffer.splits.leadCreator ?? 50);
+  const [coProducerSplit, setCoProducerSplit] = useState<number>(modularDeal?.currentOffer.splits.coProducer ?? 20);
+  const [labelSplit, setLabelSplit] = useState<number>(modularDeal?.currentOffer.splits.label ?? 30);
+  const [selectedPreset, setSelectedPreset] = useState<DealPresetId>(modularDeal ? 'CUSTOM' : 'STANDARD_SYNC');
 
   // Step 2 state: Legal entity & tax routing
   const [entityType, setEntityType] = useState<EntityKind>('SRL');
@@ -2152,7 +2156,8 @@ export default function DealEscrowAndLegal({
   const isSplitValid = Math.abs(splitDelta) < 0.05;
 
   // The negotiated gross can differ from the brief budget; it drives every payout, the PDF and the ZIP.
-  const grossEur = grossById[track.id] ?? track.priceEur;
+  const deal = modularDeal?.pitchId === track.id ? modularDeal : undefined;
+  const grossEur = deal?.currentOffer.amountEur ?? grossById[track.id] ?? track.priceEur;
   const platformFeeEur = Number((grossEur * PLATFORM_FEE_RATE).toFixed(2));
   const netEscrowEur = Number((grossEur - platformFeeEur).toFixed(2));
 
@@ -2320,7 +2325,7 @@ export default function DealEscrowAndLegal({
     doc.setFont('times', 'italic');
     doc.setFontSize(9.5);
     const recitalText = toPdfSafeText(
-      `THIS RIGHTS CLEARANCE & REVENUE SPLIT INSTRUMENT ("Agreement") is executed electronically as of ${issuedDate} between ${track.creatorName} ("Rights Holder" / ${entityType}, Tax/KYC ID: ${normalizedTax}) and the Licensed Commercial Counterparty via ClearVault Escrow ("Escrow Agent"), governing the sound recording "${track.title}".`
+      `THIS RIGHTS CLEARANCE & REVENUE SPLIT INSTRUMENT ("Agreement") is executed electronically as of ${issuedDate} between ${track.creatorName} ("Rights Holder" / ${entityType}, Tax/KYC ID: ${normalizedTax}) and the Licensed Commercial Counterparty via ClearVault Escrow ("Escrow Agent"), governing the sound recording "${track.title}".${deal ? ` Licensed scope is limited to ${scopeLine(deal)}.` : ''}`
     );
     const recitalLines = doc.splitTextToSize(recitalText, 178);
     doc.text(recitalLines, 16, 46);
@@ -2569,6 +2574,7 @@ export default function DealEscrowAndLegal({
         sealCertificateCode: receipt?.sealCertificateCode ?? null,
         clearedAt: receipt?.clearedAtIso ?? null,
         commercialScopeNotes: dealNotes,
+        modularScope: modularScopeJson(deal),
         track: {
           id: track.id,
           briefId: track.briefId,
@@ -3052,6 +3058,7 @@ export default function DealEscrowAndLegal({
                 },
                 escrowState: isTrackCleared ? 'SEALED_CLEARED' : 'DRAFT_PENDING',
                 receiptId: receipt?.transactionId ?? null,
+                modularScope: modularScopeJson(deal),
                 annexA: annexAJson(sampleClearance),
               },
               null,
@@ -3764,7 +3771,7 @@ export default function DealEscrowAndLegal({
                     {formatEur(grossEur)}{' '}
                     <span className="text-sm font-normal text-zinc-500">EUR</span>
                   </div>
-                  {!isTrackCleared && (
+                  {!isTrackCleared && !deal && (
                     <label className="mt-2 flex items-center gap-2 text-[11px] text-zinc-400">
                       <span>Edit gross (€)</span>
                       <input
@@ -3780,8 +3787,10 @@ export default function DealEscrowAndLegal({
                       />
                     </label>
                   )}
-                  {!isTrackCleared && (
-                    <ModularCounterOffer key={track.id} onAccept={(eur) => setGrossById((prev) => ({ ...prev, [track.id]: eur }))} />
+                  {deal && (
+                    <p className="mt-2 rounded-xl border border-[#2563EB]/30 bg-[#2563EB]/10 px-3 py-2 text-[11px] leading-relaxed text-blue-200">
+                      Modular deal locked: {scopeLine(deal)}.
+                    </p>
                   )}
                 </div>
 
