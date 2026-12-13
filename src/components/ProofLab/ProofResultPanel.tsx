@@ -3,8 +3,8 @@ import { useLang } from '../../i18n';
 import { NO_LYRICS, NO_LYRICS_REPORT } from '../../utils/lyricsSimilarity';
 import type { VocalPresence } from '../../utils/vocalPresence';
 import type { PitchSubmission } from '../../types';
-import { formatCatalogSummary } from './catalogscan';
-import type { AudioVerificationResult, ReviewDecision } from './interfaces';
+import { formatCatalogSummary, type CatalogScanOutcome, type MatchKind } from './catalogscan';
+import type { AudioVerificationResult, ReviewDecision, TimestampAttestation } from './interfaces';
 import {
     buildC2paManifest,
     buildReceiptHtml,
@@ -26,6 +26,65 @@ type Props = {
     onSendToEscrow?: () => void;
     onApproveReview: (decision: ReviewDecision) => void;
 };
+
+interface TimelineHit {
+    clipLabel: string;
+    timeRange: string;
+    startSec: number;
+    score: number;
+    trackLabel: string;
+    refOffset: string | null;
+    kind: MatchKind;
+}
+
+const fmtSec = (s: number): string => {
+    const m = Math.floor(s / 60);
+    const sec = Math.floor(s % 60);
+    return `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+};
+
+function extractCatalogTimeline(outcome: CatalogScanOutcome | null | undefined, ro: boolean): TimelineHit[] {
+    if (!outcome || (outcome.state !== 'completed' && outcome.state !== 'partial')) return [];
+
+    const hits: TimelineHit[] = [];
+    for (const match of outcome.result.matches) {
+        const trackLabel = [match.referenceTitle, match.referenceArtist].filter(Boolean).join(' – ') || match.referenceId;
+        for (const seg of match.segments) {
+            hits.push({
+                clipLabel: seg.stem ? `Stem: ${seg.stem}` : ro ? 'Mix master' : 'Master mix',
+                timeRange: `${fmtSec(seg.uploadStartSec)} – ${fmtSec(seg.uploadEndSec)}`,
+                startSec: seg.uploadStartSec,
+                score: Math.round(seg.score),
+                trackLabel,
+                refOffset: seg.refPlayOffsetSec !== null ? fmtSec(seg.refPlayOffsetSec) : null,
+                kind: match.kind,
+            });
+        }
+    }
+
+    return hits.sort((a, b) => a.startSec - b.startSec || b.score - a.score);
+}
+
+function formatTsaHost(url?: string): string {
+    if (!url) return 'TSA';
+    try {
+        return new URL(url).hostname;
+    } catch {
+        return url;
+    }
+}
+
+function formatTimestampDisplay(ts: TimestampAttestation | null | undefined, noKycText: string, verbose = false): string {
+    if (!ts) return noKycText;
+    if (ts.trustLevel === 'rfc3161_tsa') {
+        const host = verbose ? (ts.tsaAuthority ?? 'TSA') : formatTsaHost(ts.tsaAuthority);
+        const time = ts.tsaCertifiedTime ?? ts.serverTime ?? ts.clientTime;
+        const digest = verbose ? ts.entryDigest : shortHash(ts.entryDigest);
+        return `RFC 3161 TSA · ${time} (${host}) · ${digest}`;
+    }
+    const digest = verbose ? ts.entryDigest : shortHash(ts.entryDigest);
+    return `Local ECDSA · ${ts.clientTime} · ${digest}`;
+}
 
 export function ProofResultPanel({
     result,
@@ -88,6 +147,8 @@ export function ProofResultPanel({
         : [];
     const verdictLabel = { verified: t.plVerified, needs_review: t.plReview, quarantined: t.plQuarantined };
     const score = humanScore(result);
+    const isTsaVerified = result.timestamp?.trustLevel === 'rfc3161_tsa';
+    const catalogHits = extractCatalogTimeline(result.catalog, lang === 'ro');
 
     const handleCopyHash = () => {
         void navigator.clipboard?.writeText(result.masteredSha256Hash).then(() => {
@@ -98,6 +159,10 @@ export function ProofResultPanel({
     };
 
     const handleDownloadReceipt = () => {
+        const segmentRows: [string, string][] = catalogHits.map((hit, i) => [
+            `${lang === 'ro' ? 'Segment ACRCloud' : 'ACRCloud Segment'} #${i + 1}`,
+            `${hit.timeRange} (${hit.clipLabel}) → ${hit.score}% ${hit.trackLabel}${hit.refOffset ? ` @${hit.refOffset}` : ''}`,
+        ]);
         const rows: [string, string][] = [
             ['Certificate ID', result.certificate.certificateId],
             ['Track', track ? `${track.title} — ${track.creatorName} (${track.entityType})` : '—'],
@@ -107,7 +172,9 @@ export function ProofResultPanel({
             ['SHA-256 demo', result.originalSha256Hash],
             [t.plNullTest, result.nullTest?.verdict ?? '—'],
             [t.plDawProject, result.dawProject?.details ?? t.plMissingVal],
-            [t.plTimestamp, result.timestamp?.entryDigest ?? t.plNoKyc],
+            [t.plTimestamp, formatTimestampDisplay(result.timestamp, t.plNoKyc, true)],
+            [t.plCatalogRow, formatCatalogSummary(result.catalog, lang)],
+            ...segmentRows,
             ...lyricsRow,
         ];
         const html = buildReceiptHtml(t.plCertTitle, result.certificate.certificateId, rows);
@@ -152,6 +219,11 @@ export function ProofResultPanel({
                     <span className={`rounded-full border px-3 py-1 text-sm font-semibold ${UI.VERDICT_STYLE[result.verdict]}`}>
                         {verdictLabel[result.verdict]}
                     </span>
+                    {isTsaVerified && (
+                        <span className="rounded-full border border-blue-400/30 bg-blue-400/10 px-2.5 py-0.5 text-xs font-medium text-blue-300">
+                            RFC 3161 TSA
+                        </span>
+                    )}
                     <span className="text-xs text-zinc-400 tabular-nums">
                         {result.c2paVerified ? t.plC2paYes : t.plC2paNo} · {t.plAiScore}{' '}
                         {result.aiDetection?.trackScore ?? '—'}/100
@@ -178,7 +250,7 @@ export function ProofResultPanel({
                         ],
                         [t.plDawProject, result.dawProject?.details ?? t.plMissingVal],
                         [t.plMetadata, result.metadata?.verdict ?? '—'],
-                        [t.plTimestamp, result.timestamp ? shortHash(result.timestamp.entryDigest) : t.plNoKyc],
+                        [t.plTimestamp, formatTimestampDisplay(result.timestamp, t.plNoKyc, false)],
                         [t.plCatalogRow, formatCatalogSummary(result.catalog, lang)],
                         ...lyricsRow,
                     ].map(([k, v]) => (
@@ -188,6 +260,52 @@ export function ProofResultPanel({
                         </div>
                     ))}
                 </dl>
+
+                {catalogHits.length > 0 && (
+                    <div className="rounded-xl border border-white/[0.08] bg-[#121214] p-3.5">
+                        <p className="text-xs font-medium text-zinc-400">
+                            {lang === 'ro'
+                                ? 'Potriviri detectate pe ferestre (ACRCloud)'
+                                : 'Detected window matches (ACRCloud)'}
+                        </p>
+                        <ul className="mt-2.5 space-y-2 text-xs">
+                            {catalogHits.map((hit, idx) => (
+                                <li
+                                    key={`${hit.startSec}-${hit.trackLabel}-${idx}`}
+                                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-2"
+                                >
+                                    <div className="min-w-0">
+                                        <span className="font-mono text-zinc-300 tabular-nums">{hit.timeRange}</span>
+                                        <span className="mx-2 text-zinc-600">·</span>
+                                        <span className="text-zinc-400">{hit.clipLabel}</span>
+                                        <p className="mt-0.5 truncate font-medium text-zinc-100">{hit.trackLabel}</p>
+                                    </div>
+                                    <div className="flex shrink-0 items-center gap-2">
+                                        {hit.refOffset && (
+                                            <span
+                                                title={lang === 'ro' ? 'Poziția în piesa de referință' : 'Position in reference track'}
+                                                className="font-mono text-[11px] text-zinc-500 tabular-nums"
+                                            >
+                                                @{hit.refOffset}
+                                            </span>
+                                        )}
+                                        <span
+                                            className={`rounded-full border px-2 py-0.5 font-mono font-semibold tabular-nums ${
+                                                hit.score >= 80
+                                                    ? 'border-red-400/30 bg-red-400/10 text-red-300'
+                                                    : hit.score >= 50
+                                                      ? 'border-amber-400/30 bg-amber-400/10 text-amber-300'
+                                                      : 'border-white/15 bg-white/5 text-zinc-300'
+                                            }`}
+                                        >
+                                            {hit.score}%
+                                        </span>
+                                    </div>
+                                </li>
+                            ))}
+                        </ul>
+                    </div>
+                )}
 
                 <div className="grid gap-4 sm:grid-cols-2">
                     <div>

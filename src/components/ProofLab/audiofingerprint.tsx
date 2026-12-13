@@ -213,6 +213,31 @@ async function fetchServerTime(): Promise<string | null> {
 
 
 
+const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8787').replace(/\/$/, '');
+const API_TOKEN = import.meta.env.VITE_API_TOKEN ?? '';
+
+async function requestTsaToken(sha256Hex: string): Promise<{
+    tsaUrl: string;
+    tokenBase64: string;
+    certifiedTime: string;
+} | null> {
+    try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (API_TOKEN) headers['x-api-key'] = API_TOKEN;
+
+        const res = await fetch(`${API_BASE}/api/timestamp`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ sha256Hex }),
+            signal: AbortSignal.timeout(6000),
+        });
+        if (!res.ok) return null;
+        return (await res.json()) as { tsaUrl: string; tokenBase64: string; certifiedTime: string };
+    } catch {
+        return null;
+    }
+}
+
 export async function createTimestampAttestation(bundle: ProvenanceBundleInput): Promise<TimestampAttestation> {
     const bundleDigest = await sha256Text(stableStringify(bundle));
     let previousEntryDigest: string | null = null;
@@ -221,34 +246,46 @@ export async function createTimestampAttestation(bundle: ProvenanceBundleInput):
     } catch {
         previousEntryDigest = null;
     }
+
     const clientTime = new Date().toISOString();
     const serverTime = await fetchServerTime();
     const entryDigest = await sha256Text(
-        stableStringify({ bundleDigest, clientTime, serverTime, previousEntryDigest })
+        stableStringify({ bundleDigest, clientTime, serverTime, previousEntryDigest }),
     );
+
     const { privateKey, publicJwk } = await getSigningKeyPair();
     const signature = toBase64(
         await window.crypto.subtle.sign(
             { name: 'ECDSA', hash: 'SHA-256' },
             privateKey,
-            new TextEncoder().encode(entryDigest)
-        )
+            new TextEncoder().encode(entryDigest),
+        ),
     );
+
+    // Trimitem entryDigest (64 hex chars) către backend pentru semnătură RFC 3161 TSA
+    const tsa = await requestTsaToken(entryDigest);
+
     try {
         window.localStorage.setItem(CHAIN_STORAGE, entryDigest);
     } catch {
         // Lanțul rămâne valid pentru atestarea curentă chiar dacă nu se poate persista.
     }
+
     return {
         scheme: 'clearvault-signed-chain-v1',
-        trustLevel: 'self_attested',
+        trustLevel: tsa ? 'rfc3161_tsa' : 'self_attested',
         bundleDigest,
         clientTime,
-        serverTime,
+        serverTime: tsa?.certifiedTime ?? serverTime,
         previousEntryDigest,
         entryDigest,
         signature,
         publicKeyJwk: publicJwk,
+        ...(tsa && {
+            tsaAuthority: tsa.tsaUrl,
+            tsaTokenBase64: tsa.tokenBase64,
+            tsaCertifiedTime: tsa.certifiedTime,
+        }),
     };
 }
 

@@ -9,6 +9,7 @@ import { clipKey, getCached, setCached } from './cache.js';
 import { config } from './config.js';
 import { mockItems } from './mock.js';
 import type { ClipMeta } from './types.js';
+import { requestRfc3161Timestamp } from './tsa.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -25,7 +26,7 @@ app.use(
 );
 
 app.use(rateLimit({ windowMs: 60_000, limit: 20, standardHeaders: true, legacyHeaders: false }));
-
+app.use(express.json({ limit: '16kb' }));
 function requireToken(req: Request, res: Response, next: NextFunction): void {
   if (!config.apiToken) return next();
   const given = Buffer.from(String(req.header('x-api-key') ?? ''));
@@ -83,7 +84,7 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T, index: nu
   const results = new Array<R>(items.length);
   let next = 0;
   const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    for (;;) {
+    for (; ;) {
       const i = next++;
       if (i >= items.length) return;
       results[i] = await fn(items[i], i);
@@ -144,6 +145,26 @@ app.post('/api/catalog-scan', requireToken, upload.array('clips', config.limits.
     `[catalog-scan] clips=${result.clipsScanned} failed=${result.clipsFailed} matches=${result.matches.length} status=${result.status}`
   );
   res.status(result.status === 'unavailable' ? 502 : 200).json(result);
+});
+app.post('/api/timestamp', requireToken, async (req, res) => {
+  const sha256Hex = String((req.body as { sha256Hex?: unknown })?.sha256Hex ?? '').trim();
+  if (!/^[0-9a-f]{64}$/i.test(sha256Hex)) {
+    res.status(400).json({
+      error: 'INVALID_HASH',
+      message: 'Field "sha256Hex" must be a 64-character SHA-256 hex digest.',
+    });
+    return;
+  }
+
+  try {
+    const tsa = await requestRfc3161Timestamp(sha256Hex);
+    console.log(`[timestamp] authority=${tsa.tsaUrl} time=${tsa.certifiedTime}`);
+    res.json(tsa);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'TSA request failed';
+    console.warn(`[timestamp] failed: ${message}`);
+    res.status(502).json({ error: 'TSA_UNAVAILABLE', message });
+  }
 });
 
 // Express 5 forwards errors from async handlers here.

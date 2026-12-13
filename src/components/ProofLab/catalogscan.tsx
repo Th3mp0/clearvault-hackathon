@@ -109,7 +109,44 @@ export async function checkBackend(signal?: AbortSignal): Promise<BackendHealth>
     return { online: false };
   }
 }
+export interface TimelineHit {
+  clipLabel: string;
+  timeRange: string;
+  startSec: number;
+  score: number;
+  trackLabel: string;
+  refOffset: string | null;
+  kind: MatchKind;
+}
 
+const fmtSec = (s: number): string => {
+  const m = Math.floor(s / 60);
+  const sec = Math.floor(s % 60);
+  return `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+};
+
+export function extractCatalogTimeline(outcome: CatalogScanOutcome | null | undefined): TimelineHit[] {
+  if (!outcome || (outcome.state !== 'completed' && outcome.state !== 'partial')) return [];
+
+  const hits: TimelineHit[] = [];
+  for (const match of outcome.result.matches) {
+    const trackLabel = [match.referenceTitle, match.referenceArtist].filter(Boolean).join(' – ') || match.referenceId;
+    for (const seg of match.segments) {
+      hits.push({
+        clipLabel: seg.stem ? `Stem: ${seg.stem}` : 'Master mix',
+        timeRange: `${fmtSec(seg.uploadStartSec)} – ${fmtSec(seg.uploadEndSec)}`,
+        startSec: seg.uploadStartSec,
+        score: Math.round(seg.score),
+        trackLabel,
+        refOffset: seg.refPlayOffsetSec !== null ? fmtSec(seg.refPlayOffsetSec) : null,
+        kind: match.kind,
+      });
+    }
+  }
+
+  // Sortăm cronologic după poziția în piesa încărcată
+  return hits.sort((a, b) => a.startSec - b.startSec || b.score - a.score);
+}
 export function encodeWav(samples: Float32Array, sampleRate: number): Blob {
   const dataBytes = samples.length * 2;
   const buffer = new ArrayBuffer(44 + dataBytes);
