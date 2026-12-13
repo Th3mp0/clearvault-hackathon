@@ -134,6 +134,14 @@ export async function readCertificate(file: File): Promise<LicenseCertificate> {
   }
 }
 
+/** The demo's readable Splice receipt in the artist's own name, so the label's scan can match it to the detected loop. */
+export const demoSpliceReceipt = (licensee: string, entity: string) =>
+  new File(
+    [JSON.stringify({ licensor: 'Splice Sounds', pack: 'Midnight Noir Vocal Pack', licenseId: 'SPL-94821', licensee, entity, expires: '2027-12-31', order: 'Splice order #SPL-94821 · royalty-free sample licence' }, null, 2)],
+    'Splice_License_SPL-94821.json',
+    { type: 'application/json' },
+  );
+
 /** Cross-checks the licensee against the submitting account and the expiry against today. */
 export function checkCertificate(cert: LicenseCertificate, account: { name: string; entity: string }, today = new Date()): CertificateCheck {
   const problems: string[] = [];

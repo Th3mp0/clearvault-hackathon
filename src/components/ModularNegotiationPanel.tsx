@@ -16,7 +16,29 @@ import {
 } from '../types/negotiation';
 import { BTN, CARD, COBALT, eur, INPUT, L, pctVs, type Draft, type S } from './negotiationStrings';
 
-export function OfferForm({ s, initial, full, submit, onSubmit, onCancel, quick }: { s: S; initial: Draft; full: number; submit: string; onSubmit: (d: Draft) => NegotiationError | null; onCancel?: () => void; /** % raises over the initial amount, offered as one-click chips */ quick?: number[] }) {
+export function OfferForm({
+  s,
+  initial,
+  full,
+  submit,
+  onSubmit,
+  onCancel,
+  quick,
+  showTotal = false,
+  className = 'mt-3 space-y-3 rounded-xl border border-white/[0.08] bg-[#121214] p-3',
+}: {
+  s: S;
+  initial: Draft;
+  full: number;
+  submit: string;
+  onSubmit: (d: Draft) => NegotiationError | null;
+  onCancel?: () => void;
+  /** % raises over the initial amount, offered as one-click chips */
+  quick?: number[];
+  /** Live split total under the split inputs (artist counter-offer). */
+  showTotal?: boolean;
+  className?: string;
+}) {
   const [d, setD] = useState(initial);
   const [amount, setAmount] = useState(String(initial.amountEur));
   const [error, setError] = useState<NegotiationError | null>(null);
@@ -27,9 +49,10 @@ export function OfferForm({ s, initial, full, submit, onSubmit, onCancel, quick 
       <input type="number" min={0} max={100} step={0.5} value={Number.isFinite(d.splits[k]) ? d.splits[k] : ''} onChange={(e) => setD({ ...d, splits: { ...d.splits, [k]: num(e.target.value) } })} className={INPUT} />
     </label>
   );
+  const total = d.splits.leadCreator + d.splits.coProducer + d.splits.label;
   return (
     <form
-      className="mt-3 space-y-3 rounded-xl border border-white/[0.08] bg-[#121214] p-3"
+      className={className}
       onSubmit={(e) => {
         e.preventDefault();
         setError(onSubmit({ ...d, amountEur: num(amount) }));
@@ -87,6 +110,11 @@ export function OfferForm({ s, initial, full, submit, onSubmit, onCancel, quick 
           {split('coProducer', s.co)}
           {split('label', s.label)}
         </div>
+        {showTotal && (
+          <p aria-live="polite" className={`mt-1.5 text-[11px] font-medium tabular-nums ${Math.abs(total - 100) <= 0.05 ? 'text-emerald-400' : 'text-amber-400'}`}>
+            Total: {Number.isFinite(total) ? Math.round(total * 10) / 10 : '—'}%
+          </p>
+        )}
       </fieldset>
       <label className="block text-[11px] text-zinc-400">
         {s.note}

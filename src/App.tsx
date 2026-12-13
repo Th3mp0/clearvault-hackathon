@@ -1,15 +1,15 @@
 import { Component, createContext, lazy, Suspense, useContext, useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type MouseEvent, type ReactNode } from 'react';
-import { Bell, Briefcase, ChevronRight, Radar, Columns2, Disc3, FlaskConical, Pause, Play, Plus, Search, Settings, ShieldCheck, Upload, X } from 'lucide-react';
-import AudioEngineAndTracer, { Artwork, fmt, registerStemFiles, stemFilesFor, transport, type WatermarkPrefs } from './components/AudioEngineAndTracer';
+import { Bell, Briefcase, ChevronRight, Radar, Columns2, Disc3, FileCheck2, FlaskConical, Pause, Play, Plus, Search, Settings, ShieldCheck, Upload, X } from 'lucide-react';
+import AudioEngineAndTracer, { Artwork, fmt, registerStemFiles, stemFilesFor, transport, useDuration, waveform, type WatermarkPrefs } from './components/AudioEngineAndTracer';
 import type { AudioVerificationResult } from './components/ProofLab/interfaces';
 import type { CastingBrief, LicenseReceipt, PitchSubmission, StemTrack, UserRole } from './types';
-import { readCertificate } from './services/externalRecognitionAdapter';
+import { demoSpliceReceipt, readCertificate } from './services/externalRecognitionAdapter';
 import { setLang, useLang } from './i18n';
 import { DecisionControls, clearanceStatus, useForensicStrings, type AuditEntry, type ForensicRecord } from './components/SampleForensicsPanel';
 import type { SampleClearanceAnnex } from './utils/clearanceAnnexPdf';
 import ModularNegotiationPanel from './components/ModularNegotiationPanel';
 import LandingPage from './components/LandingPage';
-import { acceptOffer, activeOfferFor, counterOffer, createOffer, declineOffer, parseOffers, selectedAssets, type ModularCounterOffer, type NegotiationResult, type NegotiationRole } from './types/negotiation';
+import { acceptOffer, activeOfferFor, counterOffer, createOffer, declineOffer, parseOffers, selectedAssets, type ModularCounterOffer, type NegotiationError, type NegotiationResult, type NegotiationRole } from './types/negotiation';
 import { SHOWCASE_AUDIO, SHOWCASE_FALLBACK_AUDIO, SHOWCASE_ID, showcaseSubmission } from './utils/showcaseCase';
 
 // The two heavy modules load on first visit, keeping them out of the initial bundle.
@@ -406,16 +406,6 @@ registerStemFiles(`${AUDIO}velvet-static_master.wav`, {
 const WAVE_BARS = 90;
 
 const hashCode = (str: string) => [...str].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7);
-
-// Stable per-track bar heights (seeded from the track hash), so rows don't reshuffle between renders.
-const waveform = (seed: string) => {
-  let x = hashCode(seed) >>> 0 || 1;
-  return Array.from({ length: WAVE_BARS }, (_, i) => {
-    x = (x * 1103515245 + 12345) >>> 0;
-    const swell = 0.55 + 0.45 * Math.sin((i / WAVE_BARS) * Math.PI * 3);
-    return Math.round(20 + 80 * swell * (0.45 + ((x >>> 16) % 1000) / 1800));
-  });
-};
 
 const initials = (name: string) =>
   name
@@ -854,6 +844,35 @@ export default function App() {
       throw e;
     }
   };
+  // A copy of the artist's licence receipt, kept for the label's read-only audit; its URL lives as long as the app.
+  const receiptFrom = async (f: File): Promise<LicenseReceipt> => {
+    const url = URL.createObjectURL(f);
+    uploadUrls.current.push(url);
+    return { ...(await readCertificate(f)), sha256: hex(await crypto.subtle.digest('SHA-256', await f.arrayBuffer())), uploadedAt: new Date().toISOString(), url };
+  };
+  // Proof of Human Authorship: the declaration lives on the track, so pitches pre-fill it and the label audit reads it.
+  const declareSample = async (trackId: string, declaration: Declaration, receipt: File | null) => {
+    const licenseReceipt = declaration === 'licensed' ? (receipt ? await receiptFrom(receipt) : submissions.find((s) => s.id === trackId)?.licenseReceipt) : undefined;
+    setSubmissions((prev) => prev.map((s) => (s.id === trackId ? { ...s, sampleDeclaration: declaration, licenseReceipt } : s)));
+  };
+  // A vault track pitched to a casting: a new pitch with the same audio, stems and proof, carrying the declaration.
+  const pitchExisting = async (brief: CastingBrief, trackId: string, declaration: Declaration, receipt: File | null, note: string) => {
+    const src = submissions.find((s) => s.id === trackId);
+    if (!src) return;
+    const licenseReceipt = declaration === 'licensed' ? (receipt ? await receiptFrom(receipt) : src.licenseReceipt) : undefined;
+    const id = `pitch-${src.sha256Hash.slice(0, 10)}-${Date.now()}`;
+    const pitch: PitchSubmission = { ...src, id, briefId: brief.id, priceEur: brief.budgetEur, status: 'AUDITION', stems: stems(id), sampleDeclaration: declaration, licenseReceipt };
+    setSubmissions((prev) => [pitch, ...prev.map((s) => (s.id === trackId ? { ...s, sampleDeclaration: declaration, licenseReceipt } : s))]);
+    const pkg = packages[trackId];
+    if (pkg) {
+      const lyricsProof = declaration === 'licensed' ? (receipt ? { name: receipt.name, size: receipt.size, url: licenseReceipt?.url } : pkg.lyricsProof) : undefined;
+      setPackages((prev) => ({ ...prev, [id]: { ...pkg, lyrics: declaration, lyricsProof } }));
+    }
+    setProofOk((prev) => ({ ...prev, [id]: !!prev[trackId] }));
+    setActiveId(id);
+    pushEvents({ ...newEvent('upload', pitch), note: note || undefined });
+    setToast(t.ar.pitched(pitch.title, brief.title));
+  };
   const simulateUpload = async () => {
     const inc = INCOMING[incomingIdx.current++ % INCOMING.length];
     const brief = castings[incomingIdx.current % castings.length] ?? SEED_CASTINGS[0];
@@ -937,6 +956,10 @@ export default function App() {
     setOffers((prev) => (prev.some((p) => p.id === o.id) ? prev.map((p) => (p.id === o.id ? o : p)) : [...prev, o]));
     pushEvents({ ...newEvent(kind, { id: o.pitchId, title: o.trackTitle, creatorName: o.toArtistName }), actor: role, note: `€${o.currentOffer.amountEur} · ${selectedAssets(o.currentOffer.selectedAssets).join(' + ')}` });
     return null;
+  };
+  const toastIfOk = (err: NegotiationError | null, msg: string) => {
+    if (!err) setToast(msg);
+    return err;
   };
   const revision = (d: Omit<ModularCounterOffer['currentOffer'], 'authorRole' | 'authorName' | 'timestamp'>) => ({ ...d, authorRole: role, authorName: account.name, timestamp: new Date().toISOString() });
   const annexFor = (pitchId: string) => {
@@ -1063,22 +1086,21 @@ export default function App() {
         <div className="flex min-w-0 flex-1 flex-col">
           <header className="flex h-16 shrink-0 items-center justify-between border-b border-white/[0.08] bg-[#121214] bg-[linear-gradient(to_right,rgba(255,255,255,0.035)_1px,transparent_1px),linear-gradient(to_right,rgba(255,255,255,0.07)_1px,transparent_1px)] bg-[size:24px_100%,96px_100%] px-8">
             <h1 className="shrink-0 text-lg font-bold tracking-tight text-white">{t[NAV.find((n) => n.id === view)!.label[account.role]]}</h1>
-            {isLabel && (
-              <label className="relative mx-6 flex max-w-md flex-1 items-center">
-                <Search aria-hidden="true" className="pointer-events-none absolute left-3 size-4 text-zinc-500" />
-                <input
-                  type="search"
-                  value={query}
-                  onChange={(e) => {
-                    setQuery(e.target.value);
-                    setView('catalog');
-                  }}
-                  placeholder={t.lc.search}
-                  aria-label={t.lc.searchAria}
-                  className="w-full rounded-full border border-white/[0.08] bg-[#15171E] py-2 pr-4 pl-9 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/40 focus:outline-none"
-                />
-              </label>
-            )}
+            <label className="relative mx-6 flex max-w-md flex-1 items-center">
+              <Search aria-hidden="true" className="pointer-events-none absolute left-3 size-4 text-zinc-500" />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  // Artists search castings and deals where they are; the Proof Lab has nothing to filter.
+                  if (isLabel || view === 'casting') setView('catalog');
+                }}
+                placeholder={isLabel ? t.lc.search : t.ar.search}
+                aria-label={isLabel ? t.lc.searchAria : t.ar.searchAria}
+                className="w-full rounded-full border border-white/[0.08] bg-[#15171E] py-2 pr-4 pl-9 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/40 focus:outline-none"
+              />
+            </label>
             <div className="flex shrink-0 items-center gap-2">
               {isLabel ? (
                 <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#10B981]/25 bg-[#10B981]/10 px-2.5 py-1 text-xs font-medium text-[#10B981] tabular-nums">
@@ -1121,23 +1143,19 @@ export default function App() {
             )}
             {view === 'catalog' ? (
               <>
-                <ContextBanner
-                  account={account}
-                  secure={!isLabel}
-                  text={isLabel ? t.lc.studioSub(submissions.length, awaitingCount) : t.bannerArtist(castings.length)}
-                  action={
-                    isLabel ? (
+                {isLabel && (
+                  <ContextBanner
+                    account={account}
+                    secure={false}
+                    text={t.lc.studioSub(submissions.length, awaitingCount)}
+                    action={
                       <button type="button" onClick={() => void simulateUpload()} className={`inline-flex items-center gap-1.5 ${GHOST_BTN} bg-white/[0.04]`}>
                         <Upload className="size-3.5" />
                         {t.simulateUpload}
                       </button>
-                    ) : (
-                      <button type="button" onClick={() => setView('casting')} className={`${GHOST_BTN} bg-white/[0.04]`}>
-                        {t.navLabArtist}
-                      </button>
-                    )
-                  }
-                />
+                    }
+                  />
+                )}
                 {isLabel ? (
                   <LabelCatalog
                     labelName={account.name}
@@ -1159,7 +1177,18 @@ export default function App() {
                     {...listProps}
                   />
                 ) : (
-                  <ArtistCastings account={account} castings={castings} tracks={submissions} proofOk={proofOk} onSubmitPitch={submitPitch} {...listProps} />
+                  <ArtistCastings
+                    account={account}
+                    castings={castings}
+                    tracks={submissions}
+                    proofOk={proofOk}
+                    query={query}
+                    onClearQuery={() => setQuery('')}
+                    onOpenProof={() => setView('casting')}
+                    onSubmitPitch={submitPitch}
+                    onPitchExisting={pitchExisting}
+                    {...listProps}
+                  />
                 )}
               </>
             ) : (
@@ -1172,6 +1201,11 @@ export default function App() {
                 defaultDaw={account.prefs.defaultDaw}
                 onResult={onProofResult}
                 onSendToEscrow={sendToEscrow}
+                tracks={submissions.filter((s) => s.creatorName === account.name)}
+                onSelectTrack={selectTrack}
+                onDeclare={declareSample}
+                onPitch={() => setView('catalog')}
+                onUpdateStems={updateStems}
               />
             ) : view === 'ip' ? (
               <>
@@ -1193,9 +1227,17 @@ export default function App() {
                 offers={offers.filter((o) => o.toArtistName === account.name)}
                 tracks={submissions}
                 annexFor={annexFor}
-                onCounter={(o, d) => applyOffer(counterOffer(o, revision(d)), 'counter')}
-                onAccept={(o) => applyOffer(acceptOffer(o, 'ARTIST', new Date().toISOString()), 'offerAccepted')}
+                query={query}
+                onClearQuery={() => setQuery('')}
+                activeId={activeId}
+                onSelectTrack={selectTrack}
+                onCounter={(o, d) => toastIfOk(applyOffer(counterOffer(o, revision(d)), 'counter'), t.ar.tCounter(o.trackTitle))}
+                onAccept={(o) => toastIfOk(applyOffer(acceptOffer(o, 'ARTIST', new Date().toISOString()), 'offerAccepted'), t.ar.tAccepted(o.trackTitle))}
                 onDecline={(o) => applyOffer(declineOffer(o, 'ARTIST', new Date().toISOString()), 'offerDeclined')}
+                onCollect={(o) => {
+                  setOffers((prev) => prev.map((p) => (p.id === o.id ? { ...p, settledAt: new Date().toISOString() } : p)));
+                  setToast(t.ar.tCollected(o.trackTitle, EUR.format(o.currentOffer.amountEur)));
+                }}
               />
             ) : (
               <>
@@ -2038,32 +2080,6 @@ function Field({ label, children, className = '' }: { label: string; children: R
   );
 }
 
-function CastingMeta({ c }: { c: CastingBrief }) {
-  const { t } = useLang();
-  return (
-    <>
-      <div
-        aria-hidden="true"
-        className={`-mx-4 -mt-4 mb-3 h-14 rounded-t-2xl bg-linear-to-br ${ARTWORK[Math.abs(hashCode(c.id)) % ARTWORK.length]} bg-cover`}
-        style={{ backgroundImage: `url(${import.meta.env.BASE_URL}images/vault-banner.svg)`, backgroundPosition: `${Math.abs(hashCode(c.id)) % 100}% 50%` }}
-      />
-      <div className="flex items-center justify-between gap-2">
-        <p className="break-words text-xs font-semibold text-[#4F86F7]">{c.labelName}</p>
-        <MoodBadge mood={moodOf(c.genre)} />
-      </div>
-      <h3 className="mt-1 text-[15px] font-semibold text-white">{c.title}</h3>
-      <p className="mt-0.5 break-words text-xs text-zinc-400">{c.genre}</p>
-      <div className="mt-3 flex flex-wrap gap-1.5">
-        <span className={PILL}>{EUR.format(c.budgetEur)}</span>
-        <span className={PILL}>{c.targetBpm} BPM</span>
-        <span className={PILL}>
-          {t.due} {c.deadline}
-        </span>
-      </div>
-    </>
-  );
-}
-
 function PitchList({
   tracks,
   activeId,
@@ -2221,27 +2237,6 @@ function ReviewControls({ s, review }: { s: PitchSubmission; review: Review }) {
 type ListProps = { activeId: string | null; onSelect: (id: string) => void; onOpen: (id: string, view: View) => void };
 
 // ---- Label: Castings & Catalog ---------------------------------------------
-
-// Duration from the file's metadata, cached per URL, so every row shows it before it is played.
-const durations = new Map<string, number>();
-function useDuration(url?: string) {
-  const [d, setD] = useState(() => (url && durations.get(url)) || 0);
-  useEffect(() => {
-    if (!url || durations.has(url)) return;
-    const a = new Audio();
-    a.preload = 'metadata';
-    a.onloadedmetadata = () => {
-      if (!Number.isFinite(a.duration)) return;
-      durations.set(url, a.duration);
-      setD(a.duration);
-    };
-    a.src = url;
-    return () => {
-      a.onloadedmetadata = null;
-    };
-  }, [url]);
-  return d;
-}
 
 function StudioPitchRow({
   s,
@@ -2663,62 +2658,201 @@ function CreateCastingModal({
 
 // ---- Artist: Open Castings & My Pitches -------------------------------------
 
+const AR_CARD = 'rounded-xl border border-white/[0.08] bg-[#15171E]';
+const AR_PRIMARY =
+  'whitespace-nowrap rounded-lg bg-[#2563EB] px-4 py-2 text-sm font-medium text-white transition hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-40';
+const AR_SECONDARY = 'whitespace-nowrap rounded-lg border border-white/[0.1] bg-white/[0.05] px-4 py-2.5 text-sm font-medium text-zinc-100 transition hover:bg-white/[0.1]';
+const AR_SMALL = 'whitespace-nowrap rounded-md border border-white/[0.08] bg-white/[0.04] px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-white/[0.08]';
+const arPill = (on: boolean) =>
+  `whitespace-nowrap rounded-full border px-3 py-1 text-xs tabular-nums transition-colors ${
+    on ? 'border-[#2563EB]/40 bg-[#2563EB]/15 text-blue-300' : 'border-white/[0.08] text-zinc-300 hover:border-white/20 hover:text-white'
+  }`;
+type BriefFilter = 'all' | 'high' | 'tempo' | 'mine';
+type BriefSort = 'newest' | 'budget' | 'deadline';
+type Declaration = NonNullable<PitchSubmission['sampleDeclaration']>;
+
 function ArtistCastings({
   account,
   castings,
   tracks,
   proofOk,
+  query,
+  onClearQuery,
+  onOpenProof,
   onSubmitPitch,
+  onPitchExisting,
   ...listProps
 }: ListProps & {
   account: Account;
   castings: CastingBrief[];
   tracks: PitchSubmission[];
   proofOk: Record<string, boolean>;
+  query: string;
+  onClearQuery: () => void;
+  onOpenProof: () => void;
   onSubmitPitch: (brief: CastingBrief, upload: PitchUpload) => Promise<void>;
+  onPitchExisting: (brief: CastingBrief, trackId: string, declaration: Declaration, receipt: File | null, note: string) => Promise<void>;
 }) {
   const { t } = useLang();
+  const a = t.ar;
   const x = useX();
-  // null: closed; 'pick': + Upload Demo, the artist picks the casting in the form.
+  // Upload modal: null closed; 'pick': + Upload Demo, the artist picks the casting in the form.
   const [briefFor, setBriefFor] = useState<CastingBrief | 'pick' | null>(null);
+  const [pitchBrief, setPitchBrief] = useState<CastingBrief | null>(null);
+  const [filter, setFilter] = useState<BriefFilter>('all');
+  const [sort, setSort] = useState<BriefSort>('newest');
   const mine = tracks.filter((s) => s.creatorName === account.name);
+  const sentTo = (c: CastingBrief) => mine.filter((s) => s.briefId === c.id).length;
+  const q = query.trim().toLowerCase();
+  const matching = castings.filter((c) => !q || [c.title, c.labelName, c.genre].some((v) => v.toLowerCase().includes(q)));
+  const tests: Record<BriefFilter, (c: CastingBrief) => boolean> = {
+    all: () => true,
+    high: (c) => c.budgetEur >= 1000,
+    tempo: (c) => c.targetBpm >= 115,
+    mine: (c) => sentTo(c) > 0,
+  };
+  const labels: Record<BriefFilter, string> = { all: a.fAll, high: a.fHigh, tempo: a.fTempo, mine: a.fMine };
+  // Castings are stored newest first.
+  const order: Record<BriefSort, (p: CastingBrief, n: CastingBrief) => number> = {
+    newest: () => 0,
+    budget: (p, n) => n.budgetEur - p.budgetEur,
+    deadline: (p, n) => p.deadline.localeCompare(n.deadline),
+  };
+  const shown = matching.filter(tests[filter]).sort(order[sort]);
+  const kpis: [string, string][] = [
+    [a.kBriefs, String(castings.length)],
+    [a.kPool, EUR.format(castings.reduce((sum, c) => sum + c.budgetEur, 0))],
+    [a.kPitches, String(mine.length)],
+  ];
 
   return (
-    <div className="mx-auto max-w-6xl px-8 py-8">
-      <div className="flex items-center justify-between gap-4">
-        <h2 className="text-3xl font-bold tracking-tight text-white">{t.availableCastings}</h2>
-        {castings.length > 0 && (
-          <button type="button" onClick={() => setBriefFor('pick')} className={`inline-flex items-center gap-1.5 ${COBALT_BTN}`}>
-            <Plus className="size-4" />
-            {x.uploadDemo}
-          </button>
-        )}
+    <div className="space-y-6 p-6">
+      <section className={`${AR_CARD} flex flex-col justify-between gap-4 px-5 py-4 lg:flex-row lg:items-center`}>
+        <div className="min-w-0 space-y-2">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h2 className="text-base font-semibold break-words text-white">
+              {account.name} · {entityLabel(t, account.entity)}
+            </h2>
+            <span className="rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-0.5 text-xs whitespace-nowrap text-emerald-400">{a.identity}</span>
+          </div>
+          <p className="text-sm text-zinc-400">{a.bannerSub}</p>
+          <dl className="flex flex-wrap items-center gap-y-2 pt-1">
+            {kpis.map(([k, v], i) => (
+              <div key={k} className={`pr-5 ${i ? 'pl-5' : ''} ${i < kpis.length - 1 ? 'border-r border-white/[0.08]' : ''}`}>
+                <dt className="text-[11px] whitespace-nowrap text-zinc-500">{k}</dt>
+                <dd className="text-lg font-semibold text-white tabular-nums">{v}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+        <button type="button" onClick={onOpenProof} className={`shrink-0 ${AR_SECONDARY}`}>
+          {a.toProof}
+        </button>
+      </section>
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <h2 className="text-lg font-semibold text-white">{a.castingsTitle}</h2>
+          <div role="radiogroup" aria-label={a.filterAria} className="flex flex-wrap gap-1.5">
+            {(Object.keys(tests) as BriefFilter[]).map((f) => (
+              <button key={f} type="button" role="radio" aria-checked={filter === f} onClick={() => setFilter(f)} className={arPill(filter === f)}>
+                {labels[f]} ({matching.filter(tests[f]).length})
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {q && (
+            <span className="inline-flex items-center gap-2 rounded-full border border-white/[0.08] px-3 py-1 text-xs text-zinc-300">
+              {a.searching(query.trim())}
+              <button type="button" onClick={onClearQuery} className="font-medium text-blue-300 hover:text-white">
+                {a.clearFilter}
+              </button>
+            </span>
+          )}
+          <select
+            aria-label={a.sortAria}
+            value={sort}
+            onChange={(e) => setSort(e.target.value as BriefSort)}
+            className="rounded-lg border border-white/[0.1] bg-[#0F1117] px-3 py-1.5 text-sm text-zinc-100 [color-scheme:dark] focus:border-[#2563EB] focus:outline-none"
+          >
+            <option value="newest">{a.sNewest}</option>
+            <option value="budget">{a.sBudget}</option>
+            <option value="deadline">{a.sDeadline}</option>
+          </select>
+          {castings.length > 0 && (
+            <button type="button" onClick={() => setBriefFor('pick')} className={`inline-flex items-center gap-1.5 ${AR_SMALL} py-2 text-sm`}>
+              <Plus className="size-4" />
+              {x.uploadDemo}
+            </button>
+          )}
+        </div>
       </div>
-      <ul className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {castings.map((c) => {
-          const sent = mine.filter((s) => s.briefId === c.id).length;
+
+      <ul className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {shown.map((c) => {
+          const sent = sentTo(c);
+          const mood = MOODS[moodOf(c.genre)];
           return (
-            <li key={c.id} className="flex flex-col overflow-hidden rounded-2xl border border-white/[0.08] bg-[#18181B] p-4">
-              <CastingMeta c={c} />
-              <div className="mt-auto flex items-center justify-between gap-2 pt-4">
-                <span className="text-xs text-zinc-400 tabular-nums">{sent ? t.submitted(sent) : ''}</span>
-                <button
-                  type="button"
-                  onClick={() => setBriefFor(c)}
-                  className="rounded-full bg-white px-4 py-1.5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-zinc-200"
-                >
-                  {t.submitToCasting}
+            <li key={c.id} aria-label={c.title} className="flex flex-col justify-between gap-4 rounded-xl border border-white/[0.08] bg-[#15171E] p-4 transition hover:border-white/[0.16]">
+              <div className="flex gap-3.5">
+                <Artwork seed={c.id} className="size-14 rounded-lg" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="text-xs font-medium break-words text-blue-300">{c.labelName}</p>
+                    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.05] px-2.5 py-0.5 text-xs whitespace-nowrap text-zinc-300">
+                      <svg viewBox="0 0 24 12" className="h-2.5 w-5" aria-hidden="true">
+                        <path d={mood.wave} fill="none" stroke={mood.color} strokeWidth="1.6" strokeLinejoin="round" />
+                      </svg>
+                      {mood.label}
+                    </span>
+                  </div>
+                  <h3 className="mt-1 text-base leading-snug font-semibold text-white">{c.title}</h3>
+                  <p className="mt-0.5 text-xs text-zinc-400">{c.genre}</p>
+                </div>
+              </div>
+              <div className="space-y-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {[EUR.format(c.budgetEur), `${c.targetBpm} BPM`, a.due(c.deadline)].map((v) => (
+                    <span key={v} className="rounded-md border border-white/[0.08] bg-[#0F1117] px-2.5 py-1 text-xs text-zinc-200 tabular-nums">
+                      {v}
+                    </span>
+                  ))}
+                </div>
+                <p className="text-[11px] text-zinc-500">{a.requiredStems}</p>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] pt-3">
+                <p className={`text-xs ${sent ? 'text-emerald-400' : 'text-zinc-400'}`}>{sent ? a.submittedOk : a.openFor}</p>
+                <button type="button" onClick={() => setPitchBrief(c)} className={AR_PRIMARY}>
+                  {sent ? a.pitchAgain : a.pitch}
                 </button>
               </div>
             </li>
           );
         })}
-        {castings.length === 0 && <li className="text-sm text-zinc-400">{t.noCastings}</li>}
+        {shown.length === 0 && <li className="text-sm text-zinc-400">{castings.length ? a.noMatch : t.noCastings}</li>}
       </ul>
 
-      <h2 className="mt-10 text-xl font-bold tracking-tight text-white">{t.myPitches}</h2>
-      <PitchList tracks={mine} proofOk={proofOk} briefs={castings} actions={[{ label: t.navLabArtist, view: 'casting' }]} empty={t.noPitchesYet} {...listProps} />
+      <section>
+        <h2 className="text-lg font-semibold text-white">{t.myPitches}</h2>
+        <PitchList tracks={mine} proofOk={proofOk} briefs={castings} actions={[{ label: t.navLabArtist, view: 'casting' }]} empty={t.noPitchesYet} {...listProps} />
+      </section>
 
+      {pitchBrief && (
+        <PitchTrackModal
+          brief={pitchBrief}
+          tracks={mine}
+          proofOk={proofOk}
+          defaultId={listProps.activeId}
+          creator={account}
+          onClose={() => setPitchBrief(null)}
+          onUpload={() => {
+            setPitchBrief(null);
+            setBriefFor(pitchBrief);
+          }}
+          onSubmit={onPitchExisting}
+        />
+      )}
       {briefFor && (
         <SubmitPitchModal
           brief={briefFor === 'pick' ? null : briefFor}
@@ -2730,6 +2864,218 @@ function ArtistCastings({
         />
       )}
     </div>
+  );
+}
+
+// Pitch a track already in the artist's vault: pick it, declare samples (with the receipt copy), add a note for A&R.
+function PitchTrackModal({
+  brief,
+  tracks,
+  proofOk,
+  defaultId,
+  creator,
+  onClose,
+  onUpload,
+  onSubmit,
+}: {
+  brief: CastingBrief;
+  tracks: PitchSubmission[];
+  proofOk: Record<string, boolean>;
+  defaultId: string | null;
+  creator: { name: string; entity: string };
+  onClose: () => void;
+  onUpload: () => void;
+  onSubmit: (brief: CastingBrief, trackId: string, declaration: Declaration, receipt: File | null, note: string) => Promise<void>;
+}) {
+  const { t } = useLang();
+  const a = t.ar;
+  const eligible = tracks.filter((s) => !s.isAiQuarantined);
+  const first = eligible.find((s) => s.id === defaultId) ?? eligible[0];
+  const [trackId, setTrackId] = useState(first?.id ?? '');
+  // Step 2 starts from what the track already declares (set in Proof of Human Authorship or an earlier pitch).
+  const [licensed, setLicensed] = useState(first?.sampleDeclaration === 'licensed');
+  const [proof, setProof] = useState<File | null>(null);
+  const [licenseId, setLicenseId] = useState('');
+  const [wrong, setWrong] = useState(false);
+  const [note, setNote] = useState('');
+  const [state, setState] = useState<'idle' | 'busy' | 'error'>('idle');
+  const track = eligible.find((s) => s.id === trackId);
+  const kept = licensed && !proof ? track?.licenseReceipt : undefined;
+  const receiptMissing = licensed && !proof && !kept;
+  const pick = (s: PitchSubmission) => {
+    setTrackId(s.id);
+    setLicensed(s.sampleDeclaration === 'licensed');
+    setProof(null);
+    setLicenseId('');
+  };
+  const attach = (f: File | undefined) => {
+    if (!f) return;
+    setWrong(!fitsAccept(f, ACCEPT.proof));
+    if (!fitsAccept(f, ACCEPT.proof)) return;
+    setProof(f);
+    setLicenseId('');
+    void readCertificate(f).then((c) => setLicenseId(c.licenseId));
+  };
+  const submit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!track || receiptMissing) return;
+    setState('busy');
+    try {
+      await onSubmit(brief, track.id, licensed ? 'licensed' : 'original', licensed ? proof : null, note.trim());
+      onClose();
+    } catch {
+      setState('error');
+    }
+  };
+  const shownReceipt = proof ? { name: proof.name, id: licenseId } : kept ? { name: kept.fileName, id: kept.licenseId } : null;
+  const legend = 'text-sm font-semibold text-white';
+
+  return (
+    <Modal title={a.modalTitle(brief.title)} onClose={onClose} wide>
+      <form onSubmit={(e) => void submit(e)} className="space-y-6">
+        <p className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+          <span className="text-blue-300">{brief.labelName}</span>
+          <span className="rounded-md border border-white/[0.08] bg-[#0F1117] px-2.5 py-1 text-zinc-200 tabular-nums">{EUR.format(brief.budgetEur)}</span>
+          <span className="rounded-md border border-white/[0.08] bg-[#0F1117] px-2.5 py-1 text-zinc-200 tabular-nums">{brief.targetBpm} BPM</span>
+        </p>
+
+        <fieldset className="space-y-2">
+          <legend className={legend}>{a.step1}</legend>
+          {eligible.length ? (
+            <div className="grid gap-2 pt-2 sm:grid-cols-2">
+              {eligible.map((s) => {
+                const ok = s.c2paVerified || !!proofOk[s.id];
+                return (
+                  <label
+                    key={s.id}
+                    className={`flex cursor-pointer items-center gap-3 rounded-xl border p-3 transition ${s.id === trackId ? 'border-[#2563EB]/60 bg-[#2563EB]/10' : 'border-white/[0.08] bg-[#0F1117] hover:border-white/20'}`}
+                  >
+                    <input type="radio" name="vaultTrack" checked={s.id === trackId} onChange={() => pick(s)} className="accent-[#2563EB]" />
+                    <Artwork seed={s.id} className="size-10 rounded-md" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-sm leading-snug font-semibold break-words text-white">{s.title}</span>
+                      <span className="block text-xs text-zinc-400 tabular-nums">
+                        {s.bpm} BPM · {a.stemsN(s.stems.length)}
+                      </span>
+                    </span>
+                    <span
+                      className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] whitespace-nowrap ${ok ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-400' : 'border-white/[0.1] text-zinc-400'}`}
+                    >
+                      {ok ? a.c2pa : a.proofPending}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="pt-2 text-xs text-zinc-400">{a.noVault}</p>
+          )}
+          <button type="button" onClick={onUpload} className="text-xs font-medium text-blue-300 hover:text-white">
+            {a.uploadInstead}
+          </button>
+        </fieldset>
+
+        <fieldset className="space-y-2">
+          <legend className={legend}>{a.step2}</legend>
+          <p className="text-xs text-zinc-500">{a.step2Hint}</p>
+          {(
+            [
+              ['original', a.origTitle, a.origSub],
+              ['licensed', a.licTitle, a.licSub],
+            ] as const
+          ).map(([d, title, sub]) => (
+            <label
+              key={d}
+              className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 transition ${(d === 'licensed') === licensed ? 'border-[#2563EB]/60 bg-[#2563EB]/10' : 'border-white/[0.08] bg-[#0F1117] hover:border-white/20'}`}
+            >
+              <input type="radio" name="sampleDeclaration" checked={(d === 'licensed') === licensed} onChange={() => setLicensed(d === 'licensed')} className="mt-0.5 accent-[#2563EB]" />
+              <span className="min-w-0">
+                <span className="block text-sm font-medium text-white">{title}</span>
+                <span className="mt-0.5 block text-xs text-zinc-400">{sub}</span>
+              </span>
+            </label>
+          ))}
+          {licensed && (
+            <div className="cv-fade space-y-2">
+              <div
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  attach(e.dataTransfer.files[0]);
+                }}
+                className={`flex flex-wrap items-center gap-3 rounded-xl border border-dashed p-3.5 text-xs ${shownReceipt ? 'border-emerald-500/30 bg-emerald-500/[0.05]' : 'border-white/[0.15] bg-[#0F1117]'}`}
+              >
+                {shownReceipt ? (
+                  <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                    <FileCheck2 aria-hidden="true" className="size-4 text-emerald-400" />
+                    <span className="break-all text-zinc-100">{shownReceipt.name}</span>
+                    {shownReceipt.id && <span className="text-emerald-300 tabular-nums">#{shownReceipt.id}</span>}
+                    <span className="text-zinc-500 uppercase">{shownReceipt.name.split('.').pop()}</span>
+                  </span>
+                ) : (
+                  <span className="text-zinc-400">{a.dropHint}</span>
+                )}
+                <span className="ml-auto flex flex-wrap gap-2">
+                  <label className={`cursor-pointer focus-within:ring-2 focus-within:ring-[#2563EB] ${AR_SMALL}`}>
+                    {shownReceipt ? a.replace : a.chooseFile}
+                    <input
+                      type="file"
+                      accept={ACCEPT.proof}
+                      aria-label={a.licTitle}
+                      className="sr-only"
+                      onChange={(e) => {
+                        attach(e.target.files?.[0]);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  {!shownReceipt && (
+                    <button type="button" onClick={() => attach(demoSpliceReceipt(creator.name, creator.entity))} className={AR_SMALL}>
+                      {a.demoReceipt}
+                    </button>
+                  )}
+                </span>
+              </div>
+              {wrong && <p className="text-[11px] text-rose-400">{a.wrongType}</p>}
+              {receiptMissing && (
+                <p role="alert" className="rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+                  {a.receiptMissing}
+                </p>
+              )}
+            </div>
+          )}
+        </fieldset>
+
+        <fieldset className="space-y-3">
+          <legend className={legend}>{a.step3}</legend>
+          <dl className="grid grid-cols-2 gap-3 pt-2 text-sm">
+            {[
+              [a.budget, EUR.format(brief.budgetEur)],
+              [a.split, a.splitValue(brief.dealType === 'BUYOUT', Math.round(track?.splitPercent ?? brief.splitPercent))],
+            ].map(([k, v]) => (
+              <div key={k} className="rounded-lg border border-white/[0.06] bg-[#0F1117] p-3">
+                <dt className="text-[11px] text-zinc-500">{k}</dt>
+                <dd className="mt-0.5 font-semibold text-white tabular-nums">{v}</dd>
+              </div>
+            ))}
+          </dl>
+          <label className="block text-xs text-zinc-400">
+            {a.note}
+            <textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder={a.notePh} className={INPUT} />
+          </label>
+        </fieldset>
+
+        {state === 'error' && <p className="text-xs text-rose-400">{t.fileError}</p>}
+        <div className="flex justify-end gap-2">
+          <button type="button" onClick={onClose} className={AR_SECONDARY}>
+            {t.cancel}
+          </button>
+          <button type="submit" disabled={!track || receiptMissing || state === 'busy'} className={AR_PRIMARY}>
+            {state === 'busy' ? a.submitting : a.submit}
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 
@@ -2762,15 +3108,7 @@ function SubmitPitchModal({
   const zonesMissing = !raw || !master || !project || stemCount < 4;
   const proofMissing = licensed && !proof;
   const fs = useForensicStrings();
-  // A readable Splice receipt in the artist's own name, so the label's scan can match it to the detected loop.
-  const demoReceipt = () =>
-    setProof(
-      new File(
-        [JSON.stringify({ licensor: 'Splice Sounds', pack: 'Midnight Noir Vocal Pack', licenseId: 'SPL-94821', licensee: creator.name, entity: creator.entity, expires: '2027-12-31', order: 'Splice order #SPL-94821 · royalty-free sample licence' }, null, 2)],
-        'Splice_License_SPL-94821.json',
-        { type: 'application/json' },
-      ),
-    );
+  const demoReceipt = () => setProof(demoSpliceReceipt(creator.name, creator.entity));
 
   const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();

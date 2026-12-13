@@ -56,6 +56,8 @@ export interface ModularCounterOffer {
   status: OfferStatus;
   createdAt: string;
   updatedAt: string;
+  /** Set when the artist signs and collects the escrow payout of an accepted deal. */
+  settledAt?: string;
 }
 
 // ---- Engine -------------------------------------------------------------------------------------

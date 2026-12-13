@@ -55,6 +55,37 @@ export function Artwork({ seed, className = 'size-14 rounded-lg' }: { seed: stri
   );
 }
 
+/** Stable per-track bar heights for seek waveforms, seeded from the track hash so rows never reshuffle. */
+export const waveform = (seed: string, bars = 90) => {
+  let x = [...seed].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7) >>> 0 || 1;
+  return Array.from({ length: bars }, (_, i) => {
+    x = (x * 1103515245 + 12345) >>> 0;
+    const swell = 0.55 + 0.45 * Math.sin((i / bars) * Math.PI * 3);
+    return Math.round(20 + 80 * swell * (0.45 + ((x >>> 16) % 1000) / 1800));
+  });
+};
+
+// Duration from the file's metadata, cached per URL, so every row shows it before it is played.
+const durations = new Map<string, number>();
+export function useDuration(url?: string) {
+  const [d, setD] = useState(() => (url && durations.get(url)) || 0);
+  useEffect(() => {
+    if (!url || durations.has(url)) return;
+    const a = new Audio();
+    a.preload = 'metadata';
+    a.onloadedmetadata = () => {
+      if (!Number.isFinite(a.duration)) return;
+      durations.set(url, a.duration);
+      setD(a.duration);
+    };
+    a.src = url;
+    return () => {
+      a.onloadedmetadata = null;
+    };
+  }, [url]);
+  return d;
+}
+
 const MINI_BARS = 20;
 const miniWave = (seed: string) => {
   let x = seedOf(seed) || 1;
