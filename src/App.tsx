@@ -1200,12 +1200,14 @@ export default function App() {
             ) : (
               <>
               {activeTrack && <ClearanceBanner track={activeTrack} record={forensics[activeTrack.id]} audit={audit[activeTrack.id] ?? []} />}
-              {negotiationPanel && <div className="px-6 pt-6">{negotiationPanel}</div>}
               <DealEscrowAndLegal
                 key={negotiation?.status === 'ACCEPTED_INTO_ESCROW' ? negotiation.id : 'open'}
                 modularDeal={negotiation?.status === 'ACCEPTED_INTO_ESCROW' ? negotiation : undefined}
                 activeTrack={activeTrack}
                 sampleClearance={escrowAnnex}
+                licensee={`${account.name} · ${account.entity}`}
+                onReleaseMaster={() => setIsUnlockedMaster(true)}
+                onProposeSplit={negotiationPanel ? () => setPanel('negotiate') : undefined}
                 availableTracks={submissions}
                 onSelectTrack={(tr) => selectTrack(tr.id)}
                 onClearTrack={(trackId) => {
@@ -1217,6 +1219,7 @@ export default function App() {
                   }
                 }}
               />
+              {negotiationPanel && <div className="px-6 pb-6">{negotiationPanel}</div>}
               </>
                 )}
               </Suspense>
