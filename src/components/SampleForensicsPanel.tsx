@@ -48,7 +48,7 @@ export type AuditEntry = { reviewer: string; role: string; at: number; action: '
 
 const KINDS: StemKind[] = ['Drums', 'Bass', 'Vocals', 'Synth'];
 const WAVE_COLS = 120;
-const CARD = 'rounded-2xl border border-white/[0.08] bg-[#18181B] p-5';
+const CARD = 'rounded-xl border border-white/[0.08] bg-[#15171E] p-5';
 const BTN = 'rounded-full border border-white/15 px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-white/30 hover:text-white disabled:cursor-not-allowed disabled:opacity-40';
 const COBALT = 'rounded-full bg-[#2563EB] px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-40';
 const fmtT = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
@@ -106,6 +106,8 @@ const S = {
     } as Record<string, string>,
     run: 'Rulează scanarea forensică',
     running: 'Se analizează stem-urile…',
+    ready: 'Pregătit pentru scanare · Baza locală încărcată',
+    lastScan: (n: number) => `Ultima scanare: scor ${n}/100`,
     noStems: 'Piesa nu are cele 4 stem-uri ca fișiere separate; încarcă pachetul complet din „Încarcă demo”.',
     error: 'Fișierele audio nu au putut fi decodate.',
     score: 'Scor autorat uman & clearance',
@@ -185,6 +187,8 @@ const S = {
     } as Record<string, string>,
     run: 'Run forensic scan',
     running: 'Analysing stems…',
+    ready: 'Ready for scanning · Local reference DB loaded',
+    lastScan: (n: number) => `Last scan: score ${n}/100`,
     noStems: 'This track has no 4 separate stem files; upload the full package from “Upload Demo”.',
     error: 'The audio files could not be decoded.',
     score: 'Human Authorship & Clearance Score',
@@ -501,8 +505,8 @@ export default function SampleForensicsPanel({
         : 'border-rose-500/25 bg-rose-500/10 text-rose-300';
 
   return (
-    <section aria-labelledby="forensics-title" className={`${CARD} mx-6 mt-6`}>
-      <div className="flex flex-wrap items-start justify-between gap-4">
+    <section aria-labelledby="forensics-title" className={CARD}>
+      <div className="space-y-3">
         <div className="min-w-0">
           <h2 id="forensics-title" className="text-lg font-bold tracking-tight text-white">
             {s.title}
@@ -527,8 +531,9 @@ export default function SampleForensicsPanel({
         </div>
       </div>
 
-      <div className="mt-5 grid gap-5 lg:grid-cols-[minmax(0,360px)_minmax(0,1fr)]">
-        <div className="space-y-4">
+      <div className="mt-5 space-y-5">
+        <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
+        <div className="min-w-0 space-y-4 lg:max-w-xl lg:flex-1">
           <section aria-label={s.declTitle} className="space-y-2 rounded-xl border border-white/[0.08] bg-[#121214] p-3">
             <p className="text-xs font-semibold text-zinc-200">{s.declTitle}</p>
             <span
@@ -615,11 +620,15 @@ export default function SampleForensicsPanel({
             </div>
           )}
 
-          <button type="button" onClick={() => void scan()} disabled={!files || state === 'busy'} className={`${COBALT} w-full`}>
+        </div>
+        <div className="flex shrink-0 flex-col items-start gap-1.5 lg:items-end lg:text-right">
+          <button type="button" onClick={() => void scan()} disabled={!files || state === 'busy'} className="rounded-lg bg-[#2563EB] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-40">
             {state === 'busy' ? s.running : s.run}
           </button>
-          {!files && <p className="text-xs text-amber-300">{s.noStems}</p>}
+          <p role="status" className="text-xs text-zinc-500 tabular-nums">{state === 'busy' ? s.running : record ? s.lastScan(record.score) : s.ready}</p>
+          {!files && <p className="max-w-xs text-xs text-amber-300">{s.noStems}</p>}
           {state === 'error' && <p className="text-xs text-rose-400">{s.error}</p>}
+        </div>
         </div>
 
         {record && (

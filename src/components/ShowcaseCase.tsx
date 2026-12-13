@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Pause, Play, Presentation } from 'lucide-react';
+import { Pause, Play } from 'lucide-react';
 import type { PitchSubmission } from '../types';
 import { useLang } from '../i18n';
 import { transport } from './AudioEngineAndTracer';
@@ -17,7 +17,7 @@ import {
   glossToEnglish,
 } from '../utils/showcaseCase';
 
-const CARD = 'rounded-2xl border border-white/[0.08] bg-[#18181B] p-5';
+const CARD = 'rounded-xl border border-white/[0.08] bg-[#15171E] px-5 py-4';
 const BTN = 'inline-flex items-center gap-1.5 rounded-full border border-white/15 px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-white/30 hover:text-white disabled:cursor-not-allowed disabled:opacity-40';
 const COBALT = 'rounded-full bg-[#2563EB] px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-40';
 const INPUT = 'mt-1.5 w-full rounded-xl border border-white/15 bg-[#121214] px-3 py-2 text-sm text-white placeholder:text-zinc-500 focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/40 focus:outline-none';
@@ -33,6 +33,8 @@ type Analysis = { report: SegmentReport; segments: Segment[] };
 const S = {
   ro: {
     title: 'Case Study: „Piele Albă vs. Ninao”',
+    kicker: 'Studiu de caz',
+    name: '„Piele Albă vs. Ninao”',
     sub: 'Piesa trimisă (Jador, RO) contra unui hit existent (Gims, FR): contur melodic pe segmente, amprentă de sample, versuri cross-lingual.',
     load: 'Load Case Study: „Piele Albă vs. Ninao”',
     loaded: 'Cazul e încărcat în catalog și în playerul de jos.',
@@ -63,7 +65,9 @@ const S = {
   },
   en: {
     title: 'Case Study: "Piele Albă vs. Ninao"',
-    sub: 'The submission (Jador, RO) against an existing hit (Gims, FR): per-segment melodic contour, sample fingerprint, cross-lingual lyrics.',
+    kicker: 'Case study',
+    name: '"Piele Albă vs. Ninao"',
+    sub: 'Submission (Jador, RO) against existing hit (Gims, FR): per-segment melodic contour, sample fingerprint, cross-lingual lyrics.',
     load: 'Load Case Study: "Piele Albă vs. Ninao"',
     loaded: 'The case is loaded into the catalog and the bottom player.',
     missing: 'The MP3s are missing from public/audio/showcase/ (see README.txt): the player uses a fallback demo and analysis is off.',
@@ -182,16 +186,14 @@ export default function ShowcaseCase({ track, onLoad }: { track: PitchSubmission
   const maxFp = pct(Math.max(0, ...(result?.segments.map((m) => m.fingerprint) ?? [0])));
 
   return (
-    <section aria-label={s.title} className={`${CARD} mb-6 space-y-5`}>
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 className="flex items-center gap-2 text-lg font-semibold text-white">
-            <Presentation className="size-5 text-[#2563EB]" aria-hidden="true" />
-            {s.title}
-          </h2>
-          <p className="mt-1 max-w-2xl text-sm text-zinc-400">{s.sub}</p>
+    <section aria-label={s.title} className={`${CARD} mx-6 mt-6 space-y-5`}>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="min-w-0">
+          <p className="text-[11px] font-medium tracking-wider text-zinc-400 uppercase">{s.kicker}</p>
+          <h2 className="mt-0.5 text-lg font-semibold text-white">{s.name}</h2>
+          <p className="mt-0.5 max-w-3xl text-sm text-zinc-400">{s.sub}</p>
         </div>
-        <button type="button" className={COBALT} onClick={onLoad}>
+        <button type="button" className="shrink-0 rounded-lg border border-white/[0.12] bg-white/[0.05] px-4 py-2.5 text-sm font-medium text-zinc-100 transition-colors hover:bg-white/[0.1]" onClick={onLoad}>
           {s.load}
         </button>
       </div>

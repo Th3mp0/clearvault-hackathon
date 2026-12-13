@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Radar, Search, ShieldCheck } from 'lucide-react';
+import { AudioLines, ChevronDown, Radar, Search } from 'lucide-react';
 import type { PitchSubmission } from '../types';
 import { useLang } from '../i18n';
 import SampleForensicsPanel, { useForensicStrings, type AuditEntry, type ForensicRecord } from './SampleForensicsPanel';
@@ -13,9 +13,9 @@ import { checkBackend, formatCatalogSummary, scanCatalog, type BackendHealth, ty
 import type { StemKind } from '../utils/sampleForensicsEngine';
 
 const KINDS: StemKind[] = ['Drums', 'Bass', 'Vocals', 'Synth'];
-const CARD = 'rounded-2xl border border-white/[0.08] bg-[#18181B] p-5';
-const BTN = 'rounded-full border border-white/15 px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-white/30 hover:text-white disabled:cursor-not-allowed disabled:opacity-40';
-const COBALT = 'rounded-full bg-[#2563EB] px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-40';
+const CARD = 'rounded-xl border border-white/[0.08] bg-[#15171E] p-5';
+const BTN = 'rounded-lg border border-white/[0.12] bg-white/[0.05] px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-white/[0.1] hover:text-white disabled:cursor-not-allowed disabled:opacity-40';
+const COBALT = 'rounded-lg bg-[#2563EB] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-40';
 const pill = (on: boolean) => `rounded-full border px-3 py-1 text-xs transition-colors ${on ? 'border-[#2563EB]/60 bg-[#2563EB]/20 text-blue-200' : 'border-white/10 text-zinc-400 hover:text-zinc-200'}`;
 const pct = (v: number) => `${Math.round(v * 100)}%`;
 const mmss = (s: number) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
@@ -333,20 +333,22 @@ export default function PlagiarismForensicsLab({
 
   return (
     <div className="space-y-6 p-6">
-      <section className={`${CARD} flex flex-wrap items-end justify-between gap-4`}>
+      <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-white/[0.08] bg-[#15171E] px-5 py-4">
         <div className="min-w-0">
           <h2 className="flex items-center gap-2 text-lg font-bold tracking-tight text-white">
             <Radar className="size-5 text-blue-400" /> Plagiarism & IP Lab
           </h2>
-          <p className="mt-0.5 text-xs text-zinc-400">{t.sub}</p>
+          <p className="mt-0.5 text-sm text-zinc-400">{t.sub}</p>
         </div>
         <div className="flex flex-wrap items-end gap-3">
           <label className="text-[11px] text-zinc-400">
             {t.track}
+            <span className="relative mt-1 block">
+            <AudioLines aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-zinc-400" />
             <select
               value={track.id}
               onChange={(e) => onSelect(e.target.value)}
-              className="mt-1 block rounded-full border border-white/15 bg-[#121214] px-3 py-2 text-sm text-white focus:border-[#2563EB] focus:outline-none"
+              className="block w-full min-w-[17rem] appearance-none rounded-lg border border-white/[0.1] bg-[#0F1117] py-2 pr-9 pl-9 text-sm text-white focus:border-[#2563EB] focus:outline-none"
             >
               {options.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -354,17 +356,19 @@ export default function PlagiarismForensicsLab({
                 </option>
               ))}
             </select>
+            <ChevronDown aria-hidden="true" className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-zinc-400" />
+            </span>
           </label>
-          <button type="button" onClick={runAll} className={`inline-flex items-center gap-2 ${COBALT}`}>
-            <ShieldCheck className="size-4" /> {t.runAll}
+          <button type="button" onClick={runAll} className={COBALT}>
+            {t.runAll}
           </button>
         </div>
       </section>
 
       <section aria-label={t.t1} className="space-y-4">
-        <h3 className="px-1 text-sm font-semibold text-white">{t.t1}</h3>
-        <div className={CARD}>
-          <div role="radiogroup" className="flex flex-wrap gap-1.5">
+        <h3 className="text-base font-semibold text-white">{t.t1}</h3>
+        <div>
+          <div role="radiogroup" className="inline-flex flex-wrap gap-1 rounded-xl border border-white/[0.08] bg-[#15171E] p-1">
             {[null, ...KINDS].map((k) => (
               <button key={k ?? 'all'} type="button" role="radio" aria-checked={stem === k} onClick={() => setStem(k)} className={pill(stem === k)}>
                 {k ?? t.all}
@@ -407,9 +411,7 @@ export default function PlagiarismForensicsLab({
             </div>
           )}
         </div>
-        <div className="-mx-6 -mt-6">
-          <SampleForensicsPanel key={`lab-${track.id}`} track={track} record={record} audit={audit} onResult={onResult} onDecide={onDecide} onSendToEscrow={onSendToEscrow} runSignal={runSignal} />
-        </div>
+        <SampleForensicsPanel key={`lab-${track.id}`} track={track} record={record} audit={audit} onResult={onResult} onDecide={onDecide} onSendToEscrow={onSendToEscrow} runSignal={runSignal} />
       </section>
 
       <section aria-label={t.t2} className={CARD}>
@@ -433,7 +435,7 @@ export default function PlagiarismForensicsLab({
             className="mt-1 block w-full rounded-xl border border-white/15 bg-[#121214] px-3 py-2 font-mono text-xs text-white focus:border-[#2563EB] focus:outline-none"
           />
         </label>
-        <button type="button" onClick={() => checkLyrics()} disabled={!text.trim()} className={`mt-3 ${BTN}`}>
+        <button type="button" onClick={() => checkLyrics()} disabled={!text.trim()} className={`mt-3 ${COBALT}`}>
           {t.check}
         </button>
         {!text.trim() && !noLyrics && <p className="mt-2 text-xs text-zinc-500">{t.empty}</p>}
@@ -556,11 +558,11 @@ export default function PlagiarismForensicsLab({
         {!EXTERNAL && <p className="mt-1 text-[11px] text-zinc-500">{t.envHint}</p>}
         <div className="mt-3 flex flex-wrap gap-2">
           {EXTERNAL ? (
-            <button type="button" onClick={() => void (runLookup(), runOsint())} disabled={lookup?.state === 'busy'} className={`inline-flex items-center gap-1.5 ${BTN}`}>
+            <button type="button" onClick={() => void (runLookup(), runOsint())} disabled={lookup?.state === 'busy'} className={`inline-flex items-center gap-1.5 ${COBALT}`}>
               <Search className="size-3.5" /> {lookup?.state === 'busy' ? t.busy : t.lookup}
             </button>
           ) : (
-            <button type="button" onClick={() => (setLookup({ mode: 'demo', state: 'done', rows: [] }), void runOsint())} className={`inline-flex items-center gap-1.5 ${BTN}`}>
+            <button type="button" onClick={() => (setLookup({ mode: 'demo', state: 'done', rows: [] }), void runOsint())} className={`inline-flex items-center gap-1.5 ${COBALT}`}>
               <Search className="size-3.5" /> {t.simulate}
             </button>
           )}
