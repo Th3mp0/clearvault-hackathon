@@ -2,7 +2,8 @@ import { Component, createContext, lazy, Suspense, useContext, useEffect, useRef
 import { Bell, Briefcase, Radar, Building2, Columns2, Disc3, FlaskConical, Mic, Pause, Play, Plus, Settings, Upload, X } from 'lucide-react';
 import AudioEngineAndTracer, { registerStemFiles, transport, type WatermarkPrefs } from './components/AudioEngineAndTracer';
 import type { AudioVerificationResult } from './components/ProofLab/interfaces';
-import type { CastingBrief, PitchSubmission, StemTrack, UserRole } from './types';
+import type { CastingBrief, LicenseReceipt, PitchSubmission, StemTrack, UserRole } from './types';
+import { readCertificate } from './services/externalRecognitionAdapter';
 import { setLang, useLang } from './i18n';
 import { DecisionControls, clearanceStatus, useForensicStrings, type AuditEntry, type ForensicRecord } from './components/SampleForensicsPanel';
 import type { SampleClearanceAnnex } from './utils/clearanceAnnexPdf';
@@ -56,7 +57,7 @@ type UploadPackage = { raw: FileRef; master: FileRef; daw: string; project: File
 type PitchUpload = { title: string; bpm: number; raw: File; master: File; daw: string; project: File; stems: File[]; lyricsProof: File | null };
 const PackagesCtx = createContext<Record<string, UploadPackage>>({});
 const ForensicsCtx = createContext<Record<string, ForensicRecord>>({});
-const ACCEPT = { audio: '.wav,.aiff,.flac,.mp3', stem: '.wav,.aiff,.mp3', daw: '.als,.flp,.logicx,.rpp,.ptx,.cpr,.song,.zip', proof: '.pdf,.png,.jpg,.jpeg,.webp' };
+const ACCEPT = { audio: '.wav,.aiff,.flac,.mp3', stem: '.wav,.aiff,.mp3', daw: '.als,.flp,.logicx,.rpp,.ptx,.cpr,.song,.zip', proof: '.pdf,.json,.png,.jpg,.jpeg,.webp' };
 const fitsAccept = (f: File, accept: string) => accept.split(',').some((ext) => f.name.toLowerCase().endsWith(ext));
 const fmtSize = (n: number) => (n >= 1_048_576 ? `${(n / 1_048_576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 // Multi-select fills the slot a filename names (kick.wav → Drums), else the first free one; the rest are extras.
@@ -169,7 +170,6 @@ const EXTRA = {
     remove: 'Elimină',
     wrongType: (a: string) => `Format neacceptat. Acceptat: ${a}`,
     lyricsSection: 'Drepturi Terțe & Sample-uri Achiziționate',
-    lyricsCheck: 'Confirm că această piesă încorporează sample-uri publice sau achiziționate / licențiate de la un alt autor (ex. Splice, sample pack, loop extern, catalog public).',
     lyricsProofLabel: 'Dovada Achiziției / Licenței pentru Sample (Certificat sau Chitanță)',
     lyricsBlock: 'Ai bifat utilizarea unor sample-uri achiziționate. Încarcă certificatul de licență sau chitanța pentru sample înainte de a trimite piesa.',
     lyricsAttached: 'Licență Sample Atașată',
@@ -178,6 +178,7 @@ const EXTRA = {
     stemsBadge: (n: number) => `${n} Stems`,
     lyricsLicensed: 'Sample Licențiat (Dovadă Atașată)',
     lyricsOriginal: 'Fără Sample-uri Terțe',
+    demoReceipt: 'Atașează chitanță demo validă (Splice_License_SPL-94821.json)',
     viewProof: 'Vezi dovada',
     openRaw: 'Ascultă RAW',
     pkg: 'Pachet',
@@ -258,7 +259,6 @@ const EXTRA = {
     remove: 'Remove',
     wrongType: (a: string) => `Unsupported format. Accepted: ${a}`,
     lyricsSection: 'Third-Party Rights & Purchased Samples',
-    lyricsCheck: 'I confirm this track uses public or purchased / licensed samples from another author (e.g. Splice, sample pack, external loop, public catalog).',
     lyricsProofLabel: 'Proof of Sample Purchase / License (Certificate or Receipt)',
     lyricsBlock: 'You ticked purchased samples. Upload the sample license certificate or receipt before submitting the track.',
     lyricsAttached: 'Sample License Attached',
@@ -267,6 +267,7 @@ const EXTRA = {
     stemsBadge: (n: number) => `${n} Stems`,
     lyricsLicensed: 'Licensed Sample (Proof Attached)',
     lyricsOriginal: 'No Third-Party Samples',
+    demoReceipt: 'Attach valid demo receipt (Splice_License_SPL-94821.json)',
     viewProof: 'View proof',
     openRaw: 'Play RAW',
     pkg: 'Package',
@@ -306,7 +307,7 @@ const KEYS = {
 } as const;
 
 // Bump when the saved shape or the seed scenario changes: older saves are dropped instead of half-loading.
-const STORE_VERSION = '4';
+const STORE_VERSION = '5';
 try {
   if (localStorage.getItem('cv_version') !== STORE_VERSION) {
     Object.values(KEYS).forEach((k) => localStorage.removeItem(k));
@@ -512,6 +513,7 @@ const SEED: PitchSubmission[] = [
     splitPercent: 50,
     status: 'AUDITION',
     stems: stems('sub-001'),
+    sampleDeclaration: 'original',
   },
   {
     id: 'sub-002',
@@ -530,6 +532,7 @@ const SEED: PitchSubmission[] = [
     splitPercent: 30,
     status: 'AUDITION',
     stems: stems('sub-002'),
+    sampleDeclaration: 'original',
   },
   {
     id: 'sub-003',
@@ -548,6 +551,7 @@ const SEED: PitchSubmission[] = [
     splitPercent: 30,
     status: 'AUDITION',
     stems: stems('sub-003'),
+    sampleDeclaration: 'original',
   },
   {
     id: 'sub-004',
@@ -566,6 +570,39 @@ const SEED: PitchSubmission[] = [
     splitPercent: 50,
     status: 'AUDITION',
     stems: stems('sub-004'),
+    sampleDeclaration: 'original',
+  },
+  // Same bundled stems as Velvet Static, but the artist declared the Splice vocal loop and attached its receipt.
+  {
+    id: 'sub-005',
+    briefId: 'brief-001',
+    title: 'Midnight Vox (Splice Licensed)',
+    creatorName: 'Andrei Pop',
+    entityType: 'PFA',
+    taxId: 'RO41234567',
+    bpm: 120,
+    audioUrl: `${AUDIO}velvet-static_master.wav`,
+    sha256Hash: '5b1d93e07a4c2f8b6d1e9a3c7f0b4d2e8a6c1f9b3d7e0a5c2f8b4d1e6a9c3f07',
+    c2paVerified: true,
+    isAiQuarantined: false,
+    watermarkHexId: '0x5B1D93',
+    priceEur: 1500,
+    splitPercent: 50,
+    status: 'AUDITION',
+    stems: stems('sub-005'),
+    sampleDeclaration: 'licensed',
+    licenseReceipt: {
+      fileName: 'Splice_Receipt_SPL-94821.json',
+      licensor: 'Splice Sounds',
+      pack: 'Midnight Noir Vocal Pack',
+      licenseId: 'SPL-94821',
+      licensee: 'Andrei Pop',
+      entity: 'PFA',
+      expires: '2027-12-31',
+      readable: true,
+      sha256: 'c4e81a5f2d9b7e3a0c6f1d8b4e2a9c7f3b5d0e8a1c6f4b2d9e7a3c0f5b8d1e64',
+      uploadedAt: '2026-12-01T10:24:00.000Z',
+    },
   },
 ];
 
@@ -800,7 +837,16 @@ export default function App() {
       lyricsProof: u.lyricsProof ? ref(u.lyricsProof) : undefined,
     };
     try {
-      const pitch = await pitchFor(brief, account, u.title, u.bpm, u.master, master.url, account.prefs.defaultSplit);
+      // The artist's declaration and receipt copy travel with the pitch, for the label's read-only audit.
+      const proof = u.lyricsProof;
+      const licenseReceipt: LicenseReceipt | undefined = proof
+        ? { ...(await readCertificate(proof)), sha256: hex(await crypto.subtle.digest('SHA-256', await proof.arrayBuffer())), uploadedAt: new Date().toISOString(), url: pkg.lyricsProof?.url }
+        : undefined;
+      const pitch: PitchSubmission = {
+        ...(await pitchFor(brief, account, u.title, u.bpm, u.master, master.url, account.prefs.defaultSplit)),
+        sampleDeclaration: proof ? 'licensed' : 'original',
+        licenseReceipt,
+      };
       registerStemFiles(master.url, Object.fromEntries(STEM_NAMES.map((n, i) => [n, stemRefs[i].url])) as Record<StemName, string>);
       uploadUrls.current.push(...made);
       setPackages((prev) => ({ ...prev, [pitch.id]: pkg }));
@@ -2545,6 +2591,7 @@ function ArtistCastings({
           brief={briefFor === 'pick' ? null : briefFor}
           castings={castings}
           defaultDaw={account.prefs.defaultDaw}
+          creator={account}
           onClose={() => setBriefFor(null)}
           onSubmit={onSubmitPitch}
         />
@@ -2557,12 +2604,14 @@ function SubmitPitchModal({
   brief,
   castings,
   defaultDaw,
+  creator,
   onClose,
   onSubmit,
 }: {
   brief: CastingBrief | null;
   castings: CastingBrief[];
   defaultDaw: string;
+  creator: { name: string; entity: string };
   onClose: () => void;
   onSubmit: (brief: CastingBrief, upload: PitchUpload) => Promise<void>;
 }) {
@@ -2579,6 +2628,16 @@ function SubmitPitchModal({
   const stemCount = stems.slots.filter(Boolean).length + stems.extra.length;
   const zonesMissing = !raw || !master || !project || stemCount < 4;
   const proofMissing = licensed && !proof;
+  const fs = useForensicStrings();
+  // A readable Splice receipt in the artist's own name, so the label's scan can match it to the detected loop.
+  const demoReceipt = () =>
+    setProof(
+      new File(
+        [JSON.stringify({ licensor: 'Splice Sounds', pack: 'Midnight Noir Vocal Pack', licenseId: 'SPL-94821', licensee: creator.name, entity: creator.entity, expires: '2027-12-31', order: 'Splice order #SPL-94821 · royalty-free sample licence' }, null, 2)],
+        'Splice_License_SPL-94821.json',
+        { type: 'application/json' },
+      ),
+    );
 
   const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -2690,13 +2749,23 @@ function SubmitPitchModal({
 
         <fieldset className="col-span-2 rounded-xl border border-white/[0.08] bg-[#18181B] p-3">
           <legend className="px-1 text-xs font-semibold text-zinc-200">{x.lyricsSection}</legend>
-          <label className="flex cursor-pointer items-start gap-2 text-xs text-zinc-300">
-            <input type="checkbox" checked={licensed} onChange={(e) => setLicensed(e.target.checked)} className="mt-0.5 accent-[#2563EB]" />
-            {x.lyricsCheck}
-          </label>
+          <div className="space-y-2">
+            {(['original', 'licensed'] as const).map((d) => (
+              <label
+                key={d}
+                className={`flex cursor-pointer items-start gap-2 rounded-xl border p-3 text-xs ${(d === 'licensed') === licensed ? 'border-[#2563EB]/60 bg-[#2563EB]/10 text-white' : 'border-white/[0.08] text-zinc-300'}`}
+              >
+                <input type="radio" name="sampleDeclaration" checked={(d === 'licensed') === licensed} onChange={() => setLicensed(d === 'licensed')} className="mt-0.5 accent-[#2563EB]" />
+                {fs[d]}
+              </label>
+            ))}
+          </div>
           {licensed ? (
             <div className="cv-fade mt-3 space-y-2">
               <FileSlot label={x.lyricsProofLabel} accept={ACCEPT.proof} file={proof} onChange={setProof} />
+              <button type="button" onClick={demoReceipt} className={GHOST_BTN}>
+                {x.demoReceipt}
+              </button>
               {proof ? (
                 <span className="inline-block rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
                   {x.lyricsAttached}

@@ -37,6 +37,26 @@ export interface PitchSubmission {
   splitPercent: number;
   status: 'AUDITION' | 'CLEARED';
   stems: StemTrack[];
+  /** What the artist declared at submission; read-only for the label (missing on legacy pitches = original). */
+  sampleDeclaration?: 'original' | 'licensed';
+  /** Copy of the sample licence receipt / certificate the artist attached. */
+  licenseReceipt?: LicenseReceipt;
+}
+
+export interface LicenseReceipt {
+  fileName: string;
+  licensor: string;
+  pack: string;
+  licenseId: string;
+  licensee: string;
+  entity?: string;
+  expires?: string;
+  /** false: a PDF / image whose fields cannot be read offline. */
+  readable: boolean;
+  sha256: string;
+  uploadedAt: string;
+  /** Object URL of the uploaded file; lives only for the session that uploaded it. */
+  url?: string;
 }
 
 export interface AudioEngineProps {
