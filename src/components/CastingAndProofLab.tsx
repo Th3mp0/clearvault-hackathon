@@ -11,12 +11,20 @@ import { verifyAudioAndComputeProof } from './ProofLab/verifyPipeline';
 
 export { verifyAudioAndComputeProof };
 
+type Declaration = NonNullable<PitchSubmission['sampleDeclaration']>;
 type Props = {
     reviewer?: string;
     track?: PitchSubmission | null;
     defaultDaw?: string;
     onResult?: (result: AudioVerificationResult) => void;
     onSendToEscrow?: () => void;
+    /** The artist's own tracks, for the header's track picker. */
+    tracks?: PitchSubmission[];
+    onSelectTrack?: (id: string) => void;
+    /** Saves the sample declaration (and a new receipt copy) on the track, where pitches and the label's audit read it. */
+    onDeclare?: (trackId: string, declaration: Declaration, receipt: File | null) => Promise<void>;
+    onPitch?: () => void;
+    onUpdateStems?: (trackId: string, stems: StemTrack[]) => void;
 };
 
 export default function CastingAndProofLab({ reviewer, track, defaultDaw = '', onResult, onSendToEscrow }: Props) {
@@ -43,6 +51,19 @@ export default function CastingAndProofLab({ reviewer, track, defaultDaw = '', o
         setResult(null);
         setCertUrl(null);
         setVocals(null);
+    };
+
+    const copy = (key: string, value: string) => {
+        void navigator.clipboard?.writeText(value).then(() => {
+            setCopied(key);
+            window.clearTimeout(copyTimer.current);
+            copyTimer.current = window.setTimeout(() => setCopied(null), 1800);
+        });
+    };
+
+    const fillSlot = (i: number, file: File | null) => {
+        if (!file) return;
+        void computeFileSha256(file).then((sha) => setSlots((prev) => Object.assign([...prev], { [i]: { file, sha } })));
     };
 
     async function run(reviewDecision: ReviewDecision | null = null, kyc = kycAt) {
@@ -122,7 +143,13 @@ export default function CastingAndProofLab({ reviewer, track, defaultDaw = '', o
             ]);
             setInputFiles(form, 'original', [original]);
             setInputFiles(form, 'master', [master]);
-            setInputFiles(form, 'stems', stems);
+            // One stem per card, in deck order (Drums, Bass, Vocals, Synth); the AI sample has none.
+            form.querySelectorAll<HTMLInputElement>('input[name="stems"]').forEach((input, i) => {
+                const dt = new DataTransfer();
+                if (stems[i]) dt.items.add(stems[i]);
+                input.files = dt.files;
+            });
+            setSlots(await Promise.all(stems.map(async (file) => ({ file, sha: await computeFileSha256(file) }))));
             setInputFiles(form, 'daw', daw ? [daw] : []);
             (form.elements.namedItem('dawName') as HTMLInputElement).value = d.dawName;
 

@@ -1,7 +1,6 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   CheckCircle2,
-  Hash,
   Lock,
   Unlock,
   AlertCircle,
@@ -9,13 +8,9 @@ import {
   Building2,
   User,
   Music,
-  ShieldCheck,
-  ShieldAlert,
   ArrowRight,
   ChevronDown,
   RotateCcw,
-  Sliders,
-  Scale,
   Landmark,
   FileText,
   Archive,
@@ -27,19 +22,15 @@ import {
   Check,
   X,
   Copy,
-  Eye,
-  EyeOff,
-  SlidersHorizontal,
-  BookOpen,
-  BadgeCheck,
   Fingerprint,
-  Stamp,
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
-import { annexAJson, writeClearanceAnnex, type SampleClearanceAnnex } from '../utils/clearanceAnnexPdf';
+import { ANNEX_A_TITLE, annexAJson, writeClearanceAnnex, type SampleClearanceAnnex } from '../utils/clearanceAnnexPdf';
 import JSZip from 'jszip';
 import { balanceSplits } from '../utils/dealMath';
-import ModularCounterOffer from './ModularCounterOffer';
+import { modularScopeJson, scopeLine, selectedAssets, type ModularCounterOffer } from '../types/negotiation';
+import { useLang } from '../i18n';
+import { Artwork } from './AudioEngineAndTracer';
 import type { PitchSubmission } from '../types';
 
 export interface DealEscrowAndLegalProps {
@@ -51,7 +42,24 @@ export interface DealEscrowAndLegalProps {
   showTutorialByDefault?: boolean;
   /** Forensic sample-clearance receipt: Annex A of the contract PDF, the ZIP manifest and the JSON inspector. */
   sampleClearance?: SampleClearanceAnnex;
+  /** Accepted modular deal: its amount is the locked gross; its scope goes into the PDF recital, the manifest and the inspector. */
+  modularDeal?: ModularCounterOffer;
+  /** Label side of the contract (Annex A licensee and the label split row). */
+  licensee?: string;
+  /** Escrow released: the parent unlocks the clean master in the player. */
+  onReleaseMaster?: (trackId: string) => void;
+  /** Opens the modular counter-offer to propose a revised split. */
+  onProposeSplit?: () => void;
 }
+
+type DealStatus = 'awaiting' | 'funded' | 'settled' | 'blocked';
+const STATUS_TONE: Record<DealStatus, string> = {
+  awaiting: 'border-[#2563EB]/30 bg-[#2563EB]/10 text-blue-200',
+  funded: 'border-[#F59E0B]/30 bg-[#F59E0B]/10 text-[#F59E0B]',
+  settled: 'border-[#10B981]/30 bg-[#10B981]/10 text-[#10B981]',
+  blocked: 'border-rose-500/30 bg-rose-500/10 text-rose-300',
+};
+const eur0 = (n: number) => `€${n.toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
 
 export type EntityKind = 'PFA' | 'SRL' | 'INDIVIDUAL';
 export type TaxRegime = 'RO_B2B' | 'EU_REVERSE' | 'US_W8BEN' | 'RO_INDIVIDUAL';
@@ -1948,7 +1956,12 @@ export default function DealEscrowAndLegal({
   onTrackCleared,
   showTutorialByDefault = false,
   sampleClearance,
+  modularDeal,
+  licensee,
+  onReleaseMaster,
+  onProposeSplit,
 }: DealEscrowAndLegalProps) {
+  const e = useLang().t.esc;
   const [localSelectedId, setLocalSelectedId] = useState<string | null>(null);
   const escrowTimerRef = useRef<number | null>(null);
 
@@ -1957,7 +1970,6 @@ export default function DealEscrowAndLegal({
   const [showOnboardingBanner, setShowOnboardingBanner] = useState<boolean>(showTutorialByDefault);
   const [expandedStep, setExpandedStep] = useState<number | null>(1);
   const [copiedValue, setCopiedValue] = useState<string | null>(null);
-  const [showFullHash, setShowFullHash] = useState<boolean>(false);
 
   const trackPool = useMemo(
     () =>
@@ -1976,10 +1988,11 @@ export default function DealEscrowAndLegal({
   );
 
   // Step 2 state: Split allocations (target sum = 100.0%)
-  const [creatorSplit, setCreatorSplit] = useState<number>(50);
-  const [coProducerSplit, setCoProducerSplit] = useState<number>(20);
-  const [labelSplit, setLabelSplit] = useState<number>(30);
-  const [selectedPreset, setSelectedPreset] = useState<DealPresetId>('STANDARD_SYNC');
+  // An accepted modular deal seeds the split (the parent remounts this component when a deal is accepted).
+  const [creatorSplit, setCreatorSplit] = useState<number>(modularDeal?.currentOffer.splits.leadCreator ?? 50);
+  const [coProducerSplit, setCoProducerSplit] = useState<number>(modularDeal?.currentOffer.splits.coProducer ?? 20);
+  const [labelSplit, setLabelSplit] = useState<number>(modularDeal?.currentOffer.splits.label ?? 30);
+  const [selectedPreset, setSelectedPreset] = useState<DealPresetId>(modularDeal ? 'CUSTOM' : 'STANDARD_SYNC');
 
   // Step 2 state: Legal entity & tax routing
   const [entityType, setEntityType] = useState<EntityKind>('SRL');
@@ -1998,6 +2011,7 @@ export default function DealEscrowAndLegal({
   const [grossById, setGrossById] = useState<Record<string, number>>({});
   const [amendingById, setAmendingById] = useState<Record<string, boolean>>({});
   const [auditById, setAuditById] = useState<Record<string, { at: string; text: string }[]>>({});
+  const [releasedById, setReleasedById] = useState<Record<string, boolean>>({});
   const [dealNotes, setDealNotes] = useState<string>(
     'Non-exclusive 24-month commercial sync & digital campaign clearance with strict anti-voice-cloning protection.'
   );
@@ -2115,7 +2129,7 @@ export default function DealEscrowAndLegal({
             Deal & Legal Vault
           </span>
           <h3 className="text-xl font-semibold text-zinc-100 tracking-tight mt-2">
-            Select a Recording to Clear Rights & Seal Escrow
+            {e.empty}
           </h3>
           <p className="text-sm text-zinc-400 max-w-lg mt-1.5 mb-6 leading-relaxed">
             Pick a pitch from the audition queue or launch one of the built-in B2B deal scenarios below to configure 100.0% splits, tax routing, and a formal PDF agreement.
@@ -2152,7 +2166,8 @@ export default function DealEscrowAndLegal({
   const isSplitValid = Math.abs(splitDelta) < 0.05;
 
   // The negotiated gross can differ from the brief budget; it drives every payout, the PDF and the ZIP.
-  const grossEur = grossById[track.id] ?? track.priceEur;
+  const deal = modularDeal?.pitchId === track.id ? modularDeal : undefined;
+  const grossEur = deal?.currentOffer.amountEur ?? grossById[track.id] ?? track.priceEur;
   const platformFeeEur = Number((grossEur * PLATFORM_FEE_RATE).toFixed(2));
   const netEscrowEur = Number((grossEur - platformFeeEur).toFixed(2));
 
@@ -2167,13 +2182,6 @@ export default function DealEscrowAndLegal({
   const totalDistributedNetEur = Number(
     (creatorPayoutEur + coProducerPayoutEur + labelPayoutEur).toFixed(2)
   );
-  // Only an RO individual (PF) creator is withheld at source; PFA / SRL and the B2B parties invoice gross.
-  const creatorWithholdingRate = taxRegime === 'RO_INDIVIDUAL' ? INDIVIDUAL_WITHHOLDING_RATE : 0;
-  const payoutRows = [
-    { label: 'Lead Creator', who: track.creatorName, pct: creatorSplit, gross: creatorGrossShareEur, rate: creatorWithholdingRate, tax: withholdingTaxEur, net: creatorPayoutEur, entity: entityType === 'INDIVIDUAL' ? 'PF' : entityType },
-    { label: 'Co-Producer', who: 'Co-producer', pct: coProducerSplit, gross: coProducerPayoutEur, rate: 0, tax: 0, net: coProducerPayoutEur, entity: 'B2B' },
-    { label: 'Label / Sync', who: 'Label / sync partner', pct: labelSplit, gross: labelPayoutEur, rate: 0, tax: 0, net: labelPayoutEur, entity: 'B2B' },
-  ];
 
   // Streaming royalty simulator calculations (post-release DSP backend)
   const grossStreamingEur = Number((projectedStreams * BLENDED_STREAM_RATE_EUR).toFixed(2));
@@ -2263,16 +2271,22 @@ export default function DealEscrowAndLegal({
     }, 650);
   };
 
+  const normalizedTaxId = taxValidation.normalized || 'UNVERIFIED_ID';
+  const issuedReadable = receipt?.clearedAtReadable ?? new Date().toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+  const recitalPlain = `THIS RIGHTS CLEARANCE & REVENUE SPLIT INSTRUMENT ("Agreement") is executed electronically as of ${issuedReadable} between ${track.creatorName} ("Rights Holder" / ${entityType}, Tax/KYC ID: ${normalizedTaxId}) and the Licensed Commercial Counterparty via ClearVault Escrow ("Escrow Agent"), governing the sound recording "${track.title}".${deal ? ` Licensed scope is limited to ${scopeLine(deal)}.` : ''}`;
+  const legalClausesPlain = [
+    'Clause 3.1 (Human Authorship & EU AI Act Alignment): Rights Holder warrants that the master recording and underlying composition were authored by human creators and verified via C2PA and DAW stem provenance, free from undisclosed synthetic generation.',
+    'Clause 3.2 (Strict Prohibition on AI Training & Voice Cloning): Licensee and Counterparty acquire zero right to use vocal timbres, stems, or master recordings to train generative AI models, clone voices, or create derivative synthetic audio.',
+    `Clause 3.3 (Scope & Settlement Terms): ${dealNotes} Funds release in accordance with the verified split schedule and applicable copyright & tax rules (${TAX_REGIME_OPTIONS[taxRegime].shortLabel}).`,
+  ];
+
   // Human-grade Legal Clearance Agreement PDF (jsPDF)
   const buildClearancePdfDoc = () => {
     const doc = new jsPDF({ unit: 'mm', format: 'a4' });
     const txId = receipt?.transactionId ?? `DRAFT_${track.id.toUpperCase()}`;
     const sealCode = receipt?.sealCertificateCode ?? `CV-DRAFT-${track.watermarkHexId}`;
-    const issuedDate = toPdfSafeText(
-      receipt?.clearedAtReadable ??
-        new Date().toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })
-    );
-    const normalizedTax = taxValidation.normalized || 'UNVERIFIED_ID';
+    const issuedDate = toPdfSafeText(issuedReadable);
+    const normalizedTax = normalizedTaxId;
 
     // Top formal deed border & header banner
     doc.setFillColor(17, 24, 39);
@@ -2319,9 +2333,7 @@ export default function DealEscrowAndLegal({
     doc.setTextColor(31, 41, 55);
     doc.setFont('times', 'italic');
     doc.setFontSize(9.5);
-    const recitalText = toPdfSafeText(
-      `THIS RIGHTS CLEARANCE & REVENUE SPLIT INSTRUMENT ("Agreement") is executed electronically as of ${issuedDate} between ${track.creatorName} ("Rights Holder" / ${entityType}, Tax/KYC ID: ${normalizedTax}) and the Licensed Commercial Counterparty via ClearVault Escrow ("Escrow Agent"), governing the sound recording "${track.title}".`
-    );
+    const recitalText = toPdfSafeText(recitalPlain);
     const recitalLines = doc.splitTextToSize(recitalText, 178);
     doc.text(recitalLines, 16, 46);
 
@@ -2487,11 +2499,7 @@ export default function DealEscrowAndLegal({
     doc.setFontSize(8.2);
     doc.setTextColor(55, 65, 81);
 
-    const legalClauses = [
-      'Clause 3.1 (Human Authorship & EU AI Act Alignment): Rights Holder warrants that the master recording and underlying composition were authored by human creators and verified via C2PA and DAW stem provenance, free from undisclosed synthetic generation.',
-      'Clause 3.2 (Strict Prohibition on AI Training & Voice Cloning): Licensee and Counterparty acquire zero right to use vocal timbres, stems, or master recordings to train generative AI models, clone voices, or create derivative synthetic audio.',
-      `Clause 3.3 (Scope & Settlement Terms): ${toPdfSafeText(dealNotes)} Funds release in accordance with the verified split schedule and applicable copyright & tax rules (${toPdfSafeText(TAX_REGIME_OPTIONS[taxRegime].shortLabel)}).`,
-    ];
+    const legalClauses = legalClausesPlain.map(toPdfSafeText);
 
     let clauseCursor = sec3Y + 5;
     legalClauses.forEach((clause) => {
@@ -2569,6 +2577,7 @@ export default function DealEscrowAndLegal({
         sealCertificateCode: receipt?.sealCertificateCode ?? null,
         clearedAt: receipt?.clearedAtIso ?? null,
         commercialScopeNotes: dealNotes,
+        modularScope: modularScopeJson(deal),
         track: {
           id: track.id,
           briefId: track.briefId,
@@ -2669,137 +2678,177 @@ export default function DealEscrowAndLegal({
   const allowedRegimes = ENTITY_ALLOWED_REGIMES[entityType];
   const clearedHistoryList = Object.values(clearedReceipts);
 
+  // Settlement pipeline: funded = sealed into escrow; settled = escrow released and the master unlocked.
+  const isFunded = (t: PitchSubmission) => t.status === 'CLEARED' || !!clearedReceipts[t.id];
+  const dealStatus = (t: PitchSubmission): DealStatus =>
+    isFunded(t) ? (releasedById[t.id] ? 'settled' : 'funded') : t.isAiQuarantined || !t.c2paVerified ? 'blocked' : 'awaiting';
+  const dealAmount = (t: PitchSubmission) => (modularDeal?.pitchId === t.id ? modularDeal.currentOffer.amountEur : undefined) ?? grossById[t.id] ?? t.priceEur;
+  const sumWhere = (s: DealStatus) => trackPool.filter((t) => dealStatus(t) === s).reduce((acc, t) => acc + dealAmount(t), 0);
+  const lockedEur = sumWhere('funded');
+  const settledEur = sumWhere('settled');
+  const annexReadyCount = trackPool.filter((t) => !t.isAiQuarantined && t.c2paVerified).length;
+  const settled = isTrackCleared && releasedById[track.id] === true;
+  const handleRelease = () => {
+    setReleasedById((prev) => ({ ...prev, [track.id]: true }));
+    logAudit(track.id, `Escrow released${receipt ? ` ${receipt.transactionId}` : ''} · master WAV & stems unlocked`);
+    onReleaseMaster?.(track.id);
+  };
+  const sampleOk = track.sampleDeclaration !== 'licensed' || !!track.licenseReceipt;
+  const sampleLabel =
+    track.sampleDeclaration === 'licensed' ? (track.licenseReceipt ? e.licenseAttached(track.licenseReceipt.licenseId || '—') : e.licenseMissing) : e.original;
+  const contractId = `CV-ANX-${(receipt ? new Date(receipt.clearedAtIso) : new Date()).getFullYear()}-${String((Number.parseInt(track.sha256Hash.slice(0, 6), 16) || 0) % 1000).padStart(3, '0')}`;
+  const splitRows = [
+    { key: 'label', role: e.roleLabel, who: licensee ?? 'Label / sync partner', pct: labelSplit, set: setLabelSplit, net: labelPayoutEur, tax: 0, color: '#2563EB' },
+    { key: 'artist', role: e.roleArtist, who: `${track.creatorName} · ${entityType === 'INDIVIDUAL' ? 'PF' : entityType}`, pct: creatorSplit, set: setCreatorSplit, net: creatorPayoutEur, tax: withholdingTaxEur, color: '#38BDF8' },
+    { key: 'topline', role: e.roleTopline, who: e.toplineEntity, pct: coProducerSplit, set: setCoProducerSplit, net: coProducerPayoutEur, tax: 0, color: '#818CF8' },
+  ];
+  // C2PA-style provenance manifest as JSON-LD: hash binding, Do-Not-Train, watermark, Annex A and the escrow state.
+  const handleExportManifest = () => {
+    const manifest = {
+      '@context': { '@vocab': 'https://schema.org/', c2pa: 'https://c2pa.org/specifications/specifications/2.1/' },
+      '@type': 'MusicRecording',
+      '@id': `urn:clearvault:${track.id}`,
+      name: track.title,
+      byArtist: { '@type': entityType === 'SRL' ? 'Organization' : 'Person', name: track.creatorName },
+      'c2pa:claimGenerator': 'ClearVault Escrow & Legal Vault',
+      'c2pa:verified': track.c2paVerified,
+      'c2pa:assertions': [
+        { label: 'c2pa.hash.data', data: { alg: 'sha256', hash: track.sha256Hash } },
+        { label: 'c2pa.training-mining', data: { entries: { 'c2pa.ai_training': { use: 'notAllowed' }, 'c2pa.ai_generative_training': { use: 'notAllowed' }, 'c2pa.data_mining': { use: 'notAllowed' } } } },
+        { label: 'cv.watermark', data: { id: track.watermarkHexId } },
+        { label: 'cv.annexA', data: annexAJson(sampleClearance) },
+        {
+          label: 'cv.escrow',
+          data: {
+            contractId,
+            status: settled ? 'SETTLED_MASTER_UNLOCKED' : isTrackCleared ? 'ESCROW_FUNDED' : 'AWAITING_FUNDING',
+            transactionId: receipt?.transactionId ?? null,
+            grossEur,
+            splits: { label: labelSplit, artist: creatorSplit, topline: coProducerSplit },
+            modularScope: modularScopeJson(deal),
+          },
+        },
+      ],
+      generatedAt: new Date().toISOString(),
+    };
+    const filename = `ClearVault_C2PA_${sanitizeFileSlug(track.title)}.json`;
+    const url = URL.createObjectURL(new Blob([JSON.stringify(manifest, null, 2)], { type: 'application/ld+json' }));
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+    setLastExportNotice(e.manifestDone(filename));
+  };
+
   return (
     <div
-      className="max-w-6xl mx-auto p-6 pb-36 space-y-6 bg-transparent text-zinc-100 rounded-2xl"
+      className="p-6 space-y-5 bg-transparent text-zinc-100"
       style={{ fontFamily: "'Plus Jakarta Sans', 'Inter', system-ui, sans-serif" }}
     >
-      {/* SoundCloud-inspired Header & Workspace Sub-Navigation */}
-      <div className="bg-[#18181B] border border-white/[0.08] rounded-2xl p-5 shadow-2xs">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 pb-4 border-b border-white/[0.06]">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-400 bg-[#2563EB]/10 border border-[#2563EB]/30 px-2.5 py-0.5 rounded-full">
-                <Stamp className="w-3.5 h-3.5 text-blue-400" />
-                <span>Deal & Legal Vault</span>
-              </span>
-              <span className="text-xs text-zinc-500 font-mono tabular-nums bg-white/5 px-2 py-0.5 rounded">
-                ID: {track.id}
-              </span>
-              {isTrackCleared && (
-                <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-0.5 rounded-full">
-                  <BadgeCheck className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>SEALED & CLEARED</span>
-                </span>
-              )}
+      {/* Executive header: identity + 4 pipeline KPIs */}
+      <section className="bg-[#15171E] border border-white/[0.08] rounded-xl px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="min-w-0">
+          <p className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">{e.kicker}</p>
+          <h2 className="mt-0.5 text-xl font-bold tracking-tight text-white">{e.title}</h2>
+          <p className="mt-0.5 text-sm text-zinc-400">{e.sub}</p>
+        </div>
+        <dl className="grid grid-cols-2 sm:grid-cols-4 sm:divide-x divide-white/[0.08] gap-y-3 shrink-0 tabular-nums">
+          {[
+            [e.kDeals, String(trackPool.length)],
+            [e.kLocked, eur0(lockedEur)],
+            [e.kSettled, eur0(settledEur)],
+            [e.kAnnex, String(annexReadyCount)],
+          ].map(([k, v]) => (
+            <div key={k} className="px-4 first:pl-0 sm:first:pl-4">
+              <dt className="text-[11px] text-zinc-400 whitespace-nowrap">{k}</dt>
+              <dd className="mt-0.5 text-lg font-semibold text-white">{v}</dd>
             </div>
+          ))}
+        </dl>
+      </section>
 
-            <h2 className="text-2xl font-bold text-zinc-100 tracking-tight mt-2">
-              1-Click Deal Seal, Escrow & Rights Clearance
-            </h2>
-            <p className="text-sm text-zinc-400 mt-0.5">
-              Verify C2PA origin, balance 100.0% splits, route taxes & KYC, seal escrow funds, and export a formal legal PDF contract.
-            </p>
-          </div>
-
-          {/* Track selector + Reset + Quick Tutorial toggle */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
-              <label htmlFor="deal-track-selector" className="sr-only">
-                Select active recording
-              </label>
-              <select
-                id="deal-track-selector"
-                value={track.id}
-                onChange={(e) => {
-                  const found = trackPool.find((t) => t.id === e.target.value);
-                  if (found) handleSelectCandidate(found);
-                }}
-                className="appearance-none [color-scheme:dark] bg-[#18181B] border border-white/10 hover:border-[#2563EB]/60 text-zinc-100 text-sm font-medium rounded-xl pl-3 pr-9 py-2 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
-              >
-                {trackPool.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.title} — {item.entityType} ({formatEur(item.priceEur)})
-                  </option>
-                ))}
-              </select>
-              <ChevronDown className="w-4 h-4 text-zinc-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+      {/* Deal pipeline strip (replaces the recording dropdown) */}
+      <section aria-label={e.pipeline} className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-white">{e.pipeline}</h3>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div role="tablist" aria-label={e.views} className="inline-flex items-center rounded-lg border border-white/[0.08] bg-[#15171E] p-0.5">
+              {(
+                [
+                  ['WORKSPACE', e.vWorkspace],
+                  ['GUIDE', e.vGuide],
+                  ['AUDIT_INSPECTOR', e.vInspector],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeView === id}
+                  onClick={() => setActiveView(id)}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${activeView === id ? 'bg-white/[0.08] text-white' : 'text-zinc-400 hover:text-white'}`}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
-
             <button
               type="button"
               onClick={() => setShowOnboardingBanner((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-blue-400 hover:text-blue-300 bg-[#2563EB]/10 hover:bg-[#2563EB]/20 border border-[#2563EB]/30 rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.05] px-2.5 py-1 text-xs font-medium text-zinc-300 transition-colors hover:bg-white/[0.1] hover:text-white"
             >
               <HelpCircle className="w-3.5 h-3.5" />
-              <span>{showOnboardingBanner ? 'Hide Quick Guide' : 'Quick Guide'}</span>
+              {showOnboardingBanner ? e.hideGuide : e.quickGuide}
             </button>
-
             {!activeTrack && (
               <button
                 type="button"
                 onClick={() => setLocalSelectedId(null)}
-                title="Reset selection"
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-zinc-400 hover:text-white bg-[#18181B] border border-white/[0.08] rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.05] px-2.5 py-1 text-xs font-medium text-zinc-300 transition-colors hover:bg-white/[0.1] hover:text-white"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                <span>Reset</span>
+                {e.reset}
               </button>
             )}
           </div>
         </div>
-
-        {/* Sub-view switcher: Deal Workspace | Step-by-Step Tutorial | Proof & Manifest Inspector */}
-        <div className="pt-3.5 flex flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex items-center bg-white/5 p-1 rounded-xl border border-white/[0.08]">
-            <button
-              type="button"
-              onClick={() => setActiveView('WORKSPACE')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all duration-150 ${
-                activeView === 'WORKSPACE'
-                  ? 'bg-[#18181B] text-zinc-100 shadow-2xs border border-white/[0.08]'
-                  : 'text-zinc-400 hover:text-white'
-              }`}
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5 text-blue-400" />
-              <span>Deal & Escrow Workspace</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveView('GUIDE')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all duration-150 ${
-                activeView === 'GUIDE'
-                  ? 'bg-[#18181B] text-zinc-100 shadow-2xs border border-white/[0.08]'
-                  : 'text-zinc-400 hover:text-white'
-              }`}
-            >
-              <BookOpen className="w-3.5 h-3.5 text-blue-400" />
-              <span>How It Works (Tutorial)</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveView('AUDIT_INSPECTOR')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all duration-150 ${
-                activeView === 'AUDIT_INSPECTOR'
-                  ? 'bg-[#18181B] text-zinc-100 shadow-2xs border border-white/[0.08]'
-                  : 'text-zinc-400 hover:text-white'
-              }`}
-            >
-              <Fingerprint className="w-3.5 h-3.5 text-blue-400" />
-              <span>Provenance & JSON Manifest</span>
-            </button>
-          </div>
-
-          <div className="text-xs text-zinc-500 flex items-center gap-2 tabular-nums">
-            <span className="inline-block w-2 h-2 rounded-full bg-[#3B82F6]" />
-            <span>Platform Fee: {(PLATFORM_FEE_RATE * 100).toFixed(0)}%</span>
-            <span className="text-zinc-300">|</span>
-            <span>RO PF Withholding: {(INDIVIDUAL_WITHHOLDING_RATE * 100).toFixed(0)}%</span>
-          </div>
-        </div>
-      </div>
+        <ul className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+          {trackPool.map((item) => {
+            const st = dealStatus(item);
+            const on = item.id === track.id;
+            const modular = modularDeal?.pitchId === item.id ? modularDeal : undefined;
+            return (
+              <li key={item.id}>
+                <button
+                  type="button"
+                  aria-pressed={on}
+                  aria-label={item.title}
+                  onClick={() => handleSelectCandidate(item)}
+                  className={`w-full h-full text-left flex items-start gap-3 rounded-xl border p-3.5 transition-colors cursor-pointer ${on ? 'border-[#2563EB] bg-[#2563EB]/[0.06]' : 'border-white/[0.08] bg-[#15171E] hover:border-white/20'}`}
+                >
+                  <Artwork seed={item.id} className="size-12 shrink-0 rounded-lg" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-semibold text-white break-words">{item.title}</span>
+                    <span className="block text-xs text-zinc-400 break-words">
+                      {item.creatorName} · {item.entityType === 'INDIVIDUAL' ? 'PF' : item.entityType}
+                    </span>
+                    <span className="block text-xs text-zinc-500 break-words">
+                      {modular ? e.modular(selectedAssets(modular.currentOffer.selectedAssets).map((k) => e.assets[k]).join(' + ')) : e.fullBuyout}
+                    </span>
+                    <span className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-sm font-bold text-white tabular-nums">{eur0(dealAmount(item))}</span>
+                      <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${STATUS_TONE[st]}`}>{e.status[st]}</span>
+                    </span>
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </section>
 
       {/* Collapsible Onboarding & Explainer Banner */}
       {showOnboardingBanner && activeView === 'WORKSPACE' && (
@@ -3052,6 +3101,7 @@ export default function DealEscrowAndLegal({
                 },
                 escrowState: isTrackCleared ? 'SEALED_CLEARED' : 'DRAFT_PENDING',
                 receiptId: receipt?.transactionId ?? null,
+                modularScope: modularScopeJson(deal),
                 annexA: annexAJson(sampleClearance),
               },
               null,
@@ -3064,879 +3114,210 @@ export default function DealEscrowAndLegal({
       {/* MAIN WORKSPACE VIEW */}
       {activeView === 'WORKSPACE' && (
         <>
-          {/* 3-Step Progress Bar: click a step to jump to its card */}
-          <ol aria-label="Deal steps" className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-            {(() => {
-              const steps = [
-                { id: 'deal-step-1', title: '1. Origin & C2PA Check', done: !isBlockedByCompliance, detail: track.isAiQuarantined ? 'Blocked: AI quarantine' : !track.c2paVerified ? 'Blocked: C2PA provenance missing' : 'Human origin verified' },
-                { id: 'deal-step-2', title: '2. 100% Split & Tax Routing', done: isSplitValid && taxValidation.valid, detail: `Total ${totalSplitPercent.toFixed(1)}% • ${TAX_REGIME_OPTIONS[taxRegime].badge}` },
-                { id: 'deal-step-3', title: '3. Seal Escrow & Export PDF', done: isTrackCleared, detail: isTrackCleared ? 'Contract & ZIP ready' : legalConsentChecked ? 'Consent given • ready to seal' : 'Consent + seal pending' },
-              ];
-              const current = steps.findIndex((st) => !st.done);
-              return steps.map((st, i) => {
-                const blocked = i === 0 && !st.done;
-                return (
-                  <li key={st.id}>
-                    <button
-                      type="button"
-                      onClick={() => document.getElementById(st.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-                      aria-current={i === current ? 'step' : undefined}
-                      className={`w-full h-full text-left flex items-center gap-2.5 rounded-xl px-4 py-3 border transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
-                        st.done
-                          ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-100 hover:border-emerald-500/40'
-                          : blocked
-                          ? 'bg-rose-500/10 border-rose-500/20 text-rose-100 hover:border-rose-500/40'
-                          : i === current
-                          ? 'bg-[#18181B] border-[#2563EB]/60 text-zinc-100 hover:border-[#2563EB]'
-                          : 'bg-[#18181B] border-white/[0.08] text-zinc-300 hover:border-white/20'
-                      }`}
-                    >
-                      {st.done ? (
-                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                      ) : blocked ? (
-                        <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
-                      ) : (
-                        <span className={`w-5 h-5 rounded-full text-[11px] font-bold flex items-center justify-center tabular-nums shrink-0 ${i === current ? 'bg-[#2563EB] text-white' : 'bg-white/10 text-zinc-400'}`}>
-                          {i + 1}
-                        </span>
-                      )}
-                      <span className="min-w-0">
-                        <span className="font-semibold block">{st.title}</span>
-                        <span className="text-[11px] text-zinc-400 tabular-nums">{st.detail}</span>
-                      </span>
-                    </button>
-                  </li>
-                );
-              });
-            })()}
-          </ol>
-
-          {/* Semantic Compliance Block Alert (Quarantined / Missing C2PA) */}
           {isBlockedByCompliance && (
-            <div
-              role="alert"
-              className="bg-rose-500/10 border border-rose-500/20 rounded-2xl p-4 flex items-start gap-3"
-            >
+            <div role="alert" className="bg-rose-500/10 border border-rose-500/20 rounded-xl p-4 flex items-start gap-3">
               <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
               <div className="text-sm">
-                <p className="font-semibold text-rose-200">
-                  Deal Seal Blocked: AI Quarantine / Missing C2PA Provenance
-                </p>
-                <p className="text-rose-300 text-xs mt-1 leading-relaxed">
-                  This recording is flagged in quarantine or lacks a verified C2PA cryptographic manifest. Under ClearVault B2B and EU AI Act safeguards, escrow locking, legal contract signing, and sync bundle exports are disabled until raw human stems are verified.
-                </p>
+                <p className="font-semibold text-rose-200">{e.blockedTitle}</p>
+                <p className="text-rose-300 text-xs mt-1 leading-relaxed">{e.blockedBody}</p>
               </div>
             </div>
           )}
 
-          {/* Confirmation Banner After Deal Is Sealed */}
-          {isTrackCleared && (
-            <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-              <div className="flex items-start gap-3">
-                <BadgeCheck className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
-                <div className="text-sm">
-                  <p className="font-semibold text-emerald-200">
-                    Deal Sealed, Escrow Locked & Master Cleared for Commercial Use
-                  </p>
-                  <p className="text-emerald-300 text-xs mt-0.5 tabular-nums">
-                    {receipt
-                      ? `Escrow TX: ${receipt.transactionId} • Seal: ${receipt.sealCertificateCode} • Sealed ${receipt.clearedAtReadable}`
-                      : 'Status CLEARED active — legal PDF deed and sync bundle ZIP are ready for download.'}
-                  </p>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            {/* Left: split calculator & escrow ledger */}
+            <section aria-label={e.splitTitle} className="lg:col-span-7 bg-[#15171E] border border-white/[0.08] rounded-xl p-5 space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h3 className="text-base font-semibold text-white">{e.splitTitle}</h3>
+                  <p className="mt-0.5 text-xs text-zinc-400 tabular-nums">{e.pool(formatEur(grossEur), formatEur(platformFeeEur), formatEur(netEscrowEur))}</p>
+                  {deal && <p className="mt-1 text-xs text-blue-200 break-words">{e.modularScope(scopeLine(deal))}</p>}
                 </div>
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={handleDownloadPdf}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#18181B] hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-xs font-semibold rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
-                >
-                  <FileText className="w-3.5 h-3.5" />
-                  <span>Download Legal PDF</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDownloadSyncZip}
-                  disabled={isBuildingZip}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600"
-                >
-                  <Archive className="w-3.5 h-3.5" />
-                  <span>{isBuildingZip ? 'Building ZIP...' : 'Download Sync ZIP'}</span>
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Main 2/3 Left + 1/3 Right Grid */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            {/* Left Column (2/3) */}
-            <div className="lg:col-span-2 space-y-6">
-              {/* Card 1: Selected Recording & Provenance Audit */}
-              <div id="deal-step-1" className="scroll-mt-4 bg-[#18181B] border border-white/[0.08] rounded-2xl overflow-hidden shadow-2xs">
-                <div className="p-5 border-b border-white/[0.08] bg-white/[0.03] flex flex-wrap justify-between items-start gap-3">
-                  <div>
-                    <span className="text-[11px] font-semibold text-zinc-500 uppercase tracking-wider">
-                      Selected Recording
-                    </span>
-                    <h3 className="text-lg font-bold text-zinc-100 mt-0.5">
-                      {track.title}
-                    </h3>
-                    <div className="flex flex-wrap items-center gap-2 mt-1 text-xs text-zinc-400 tabular-nums">
-                      <span className="font-semibold text-zinc-100">{track.creatorName}</span>
-                      <span className="text-zinc-300">•</span>
-                      <span>{track.bpm} BPM</span>
-                      <span className="text-zinc-300">•</span>
-                      <span>{track.stems.length} Isolated Stems</span>
-                    </div>
-                  </div>
-
-                  <span
-                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border ${
-                      isTrackCleared
-                        ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
-                        : isBlockedByCompliance
-                        ? 'bg-rose-500/10 text-rose-400 border-rose-500/20'
-                        : 'bg-amber-500/10 text-amber-300 border-amber-500/20'
-                    }`}
-                  >
-                    {isTrackCleared ? (
-                      <>
-                        <BadgeCheck className="w-3.5 h-3.5" />
-                        <span>Sealed & Cleared</span>
-                      </>
-                    ) : isBlockedByCompliance ? (
-                      <>
-                        <ShieldAlert className="w-3.5 h-3.5" />
-                        <span>AI Quarantine</span>
-                      </>
-                    ) : (
-                      <>
-                        <Lock className="w-3.5 h-3.5" />
-                        <span>Awaiting Seal</span>
-                      </>
-                    )}
+                <div className="flex flex-wrap items-center gap-2 tabular-nums">
+                  <span className="rounded-full border border-white/[0.1] bg-white/[0.05] px-2.5 py-0.5 text-xs font-semibold text-white">{eur0(grossEur)}</span>
+                  <span role="status" className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${isSplitValid ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300' : 'border-rose-500/30 bg-rose-500/10 text-rose-300'}`}>
+                    {e.total(totalSplitPercent.toFixed(1))}
                   </span>
                 </div>
-
-                <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                  <div className="border border-white/[0.08] rounded-xl p-4 bg-[#18181B] flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <span className="text-[10px] text-zinc-500 uppercase font-semibold tracking-wider block">
-                        C2PA & Origin Attestation
-                      </span>
-                      <span className="text-sm font-bold text-zinc-100 mt-0.5 block">
-                        {isBlockedByCompliance
-                          ? 'Unverified / Quarantined'
-                          : '100% Human-Made Verified'}
-                      </span>
-                      <div className="font-mono text-[11px] text-zinc-500 mt-1.5 flex items-center gap-1.5 tabular-nums break-all">
-                        <Hash className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
-                        <span>
-                          {showFullHash
-                            ? track.sha256Hash
-                            : `${track.sha256Hash.slice(0, 12)}…${track.sha256Hash.slice(-8)}`}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setShowFullHash((prev) => !prev)}
-                          title={showFullHash ? 'Collapse hash' : 'Expand full SHA-256'}
-                          className="text-zinc-400 hover:text-white shrink-0"
-                        >
-                          {showFullHash ? (
-                            <EyeOff className="w-3.5 h-3.5" />
-                          ) : (
-                            <Eye className="w-3.5 h-3.5" />
-                          )}
-                        </button>
-                      </div>
-                    </div>
-                    {isBlockedByCompliance ? (
-                      <ShieldAlert className="w-5 h-5 text-rose-400 shrink-0" />
-                    ) : (
-                      <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0" />
-                    )}
-                  </div>
-
-                  <div className="border border-white/[0.08] rounded-xl p-4 bg-[#18181B] flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <span className="text-[10px] text-zinc-500 uppercase font-semibold tracking-wider block">
-                        AudioSeal Forensic Watermark
-                      </span>
-                      <span className="text-sm font-mono font-bold text-zinc-100 mt-0.5 block tabular-nums">
-                        {track.watermarkHexId}
-                      </span>
-                      <span className="text-zinc-500 mt-1.5 block leading-relaxed">
-                        {isTrackCleared
-                          ? 'Master unlocked for cleared commercial delivery'
-                          : 'Audition protection active until deal is sealed'}
-                      </span>
-                    </div>
-                    {isTrackCleared ? (
-                      <Unlock className="w-5 h-5 text-emerald-400 shrink-0" />
-                    ) : (
-                      <Lock className="w-5 h-5 text-blue-400 shrink-0" />
-                    )}
-                  </div>
-                </div>
               </div>
 
-              {/* Card 2: 100.0% Split Calculator & Industry Presets */}
-              <div id="deal-step-2" className="scroll-mt-4 bg-[#18181B] border border-white/[0.08] rounded-2xl overflow-hidden shadow-2xs">
-                <div className="p-5 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-9 h-9 rounded-xl bg-[#2563EB]/10 border border-[#2563EB]/30 text-blue-400 flex items-center justify-center">
-                      <Sliders className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <h3 className="text-base font-bold text-zinc-100">
-                        Revenue & Rights Split (Master & Publishing)
-                      </h3>
-                      <p className="text-xs text-zinc-400">
-                        {isTrackCleared
-                          ? 'Splits are contractually locked for this sealed transaction.'
-                          : 'Allocations must sum to exactly 100.0% to enable escrow sealing and payouts.'}
-                      </p>
-                    </div>
-                  </div>
+              <div className="h-2.5 w-full rounded-full overflow-hidden flex bg-white/[0.06]" aria-hidden="true">
+                {splitRows.map((row) => (
+                  <span key={row.key} className="h-full shrink-0 transition-[width] duration-200" style={{ width: `${Math.min(100, row.pct)}%`, backgroundColor: row.color }} />
+                ))}
+              </div>
 
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold border tabular-nums ${
-                        isSplitValid
-                          ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
-                          : 'bg-rose-500/10 text-rose-400 border-rose-500/20'
-                      }`}
-                    >
-                      <Scale className="w-3.5 h-3.5" />
-                      <span>Total: {totalSplitPercent.toFixed(1)}%</span>
+              <ul className="divide-y divide-white/[0.06] rounded-lg border border-white/[0.06]">
+                {splitRows.map((row) => (
+                  <li key={row.key} className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 px-3.5 py-3 tabular-nums">
+                    <span className="min-w-0">
+                      <span className="flex items-center gap-2 text-sm font-medium text-white">
+                        <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: row.color }} aria-hidden="true" />
+                        {row.role}
+                      </span>
+                      <span className="block text-xs text-zinc-400 break-words">{row.who}</span>
                     </span>
-
-                    {!isTrackCleared && (
-                      <button
-                        type="button"
-                        onClick={handleAutoBalance}
-                        disabled={isSplitValid}
-                        title="Rescale every share proportionally to exactly 100.0%; rounding goes to the lead creator"
-                        className="px-2.5 py-1 text-xs font-semibold text-blue-400 hover:text-blue-300 bg-[#2563EB]/10 hover:bg-[#2563EB]/20 border border-[#2563EB]/30 rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] disabled:opacity-50 disabled:cursor-default disabled:hover:bg-[#2563EB]/10"
-                      >
-                        {isSplitValid ? 'Balanced 100.0%' : `Auto-Balance 100% (${splitDelta > 0 ? '+' : ''}${splitDelta.toFixed(1)}%)`}
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="p-5 space-y-5">
-                  {/* Deal Split Presets Bar */}
-                  {!isTrackCleared && (
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between text-[11px] text-zinc-500">
-                        <span className="font-semibold uppercase tracking-wider">
-                          Quick Deal Presets
-                        </span>
-                        <span>Click any preset to apply instantly</span>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {DEAL_PRESETS.map((preset) => {
-                          const isSelected = selectedPreset === preset.id;
-                          return (
-                            <button
-                              key={preset.id}
-                              type="button"
-                              onClick={() => handleApplyPreset(preset)}
-                              className={`text-left p-2.5 rounded-xl border transition-all duration-150 ${
-                                isSelected
-                                  ? 'bg-[#2563EB]/10 border-[#2563EB]/60 text-zinc-100'
-                                  : 'bg-white/[0.03] hover:bg-white/10 border-white/[0.08] text-zinc-300'
-                              }`}
-                            >
-                              <div className="flex flex-wrap items-start justify-between gap-1.5">
-                                <span className="text-xs font-bold text-zinc-100 break-words">
-                                  {preset.label}
-                                </span>
-                                <span className="shrink-0 text-[10px] font-mono font-semibold text-blue-400 bg-[#18181B] border border-[#2563EB]/30 px-1.5 py-0.5 rounded tabular-nums">
-                                  {preset.tag}
-                                </span>
-                              </div>
-                              <p className="text-[11px] text-zinc-400 mt-1 leading-relaxed break-words">
-                                {preset.description}
-                              </p>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Row 1: Lead Creator */}
-                  <div className="space-y-2 pt-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-                      <div>
-                        <span className="font-semibold text-zinc-100">
-                          Lead Creator ({track.creatorName})
-                        </span>
-                        <span className="text-xs text-zinc-500 ml-2">Master + Composition</span>
-                      </div>
-                      <div className="flex items-center gap-3 tabular-nums">
-                        <span className="text-xs text-zinc-500">
-                          Net:{' '}
-                          <strong className="text-zinc-100 font-mono">
-                            {formatEur(creatorPayoutEur)}
-                          </strong>
-                        </span>
-                        <div className="flex items-center border border-white/15 rounded-lg bg-[#121214] overflow-hidden focus-within:ring-2 focus-within:ring-[#2563EB]">
-                          <input
-                            type="number"
-                            min={0}
-                            max={100}
-                            step={0.5}
-                            disabled={isTrackCleared}
-                            aria-label="Lead Creator split percentage"
-                            value={creatorSplit}
-                            onChange={(e) => {
-                              setCreatorSplit(clampPercent(e.target.value));
-                              setSelectedPreset('CUSTOM');
-                            }}
-                            className="w-16 bg-transparent px-2 py-1 text-right text-sm font-mono font-semibold text-zinc-100 tabular-nums focus:outline-none disabled:bg-white/5 disabled:text-zinc-500"
-                          />
-                          <span className="px-2 py-1 text-xs text-zinc-500 bg-[#222226] border-l border-white/[0.08]">
-                            %
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      step={0.5}
-                      disabled={isTrackCleared}
-                      aria-label="Lead Creator split slider"
-                      value={creatorSplit}
-                      onChange={(e) => {
-                        setCreatorSplit(clampPercent(e.target.value));
-                        setSelectedPreset('CUSTOM');
-                      }}
-                      className="w-full accent-[#2563EB] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                    />
-                  </div>
-
-                  {/* Row 2: Co-Producer / Topliner */}
-                  <div className="space-y-2 pt-3 border-t border-white/[0.06]">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-                      <div>
-                        <span className="font-semibold text-zinc-100">
-                          Co-Producer / Topliner
-                        </span>
-                        <span className="text-xs text-zinc-500 ml-2">Registered Collaborator</span>
-                      </div>
-                      <div className="flex items-center gap-3 tabular-nums">
-                        <span className="text-xs text-zinc-500">
-                          Net:{' '}
-                          <strong className="text-zinc-100 font-mono">
-                            {formatEur(coProducerPayoutEur)}
-                          </strong>
-                        </span>
-                        <div className="flex items-center border border-white/15 rounded-lg bg-[#121214] overflow-hidden focus-within:ring-2 focus-within:ring-[#2563EB]">
-                          <input
-                            type="number"
-                            min={0}
-                            max={100}
-                            step={0.5}
-                            disabled={isTrackCleared}
-                            aria-label="Co-Producer split percentage"
-                            value={coProducerSplit}
-                            onChange={(e) => {
-                              setCoProducerSplit(clampPercent(e.target.value));
-                              setSelectedPreset('CUSTOM');
-                            }}
-                            className="w-16 bg-transparent px-2 py-1 text-right text-sm font-mono font-semibold text-zinc-100 tabular-nums focus:outline-none disabled:bg-white/5 disabled:text-zinc-500"
-                          />
-                          <span className="px-2 py-1 text-xs text-zinc-500 bg-[#222226] border-l border-white/[0.08]">
-                            %
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      step={0.5}
-                      disabled={isTrackCleared}
-                      aria-label="Co-Producer split slider"
-                      value={coProducerSplit}
-                      onChange={(e) => {
-                        setCoProducerSplit(clampPercent(e.target.value));
-                        setSelectedPreset('CUSTOM');
-                      }}
-                      className="w-full accent-[#2563EB] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                    />
-                  </div>
-
-                  {/* Row 3: Label / Sync Publisher */}
-                  <div className="space-y-2 pt-3 border-t border-white/[0.06]">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-                      <div>
-                        <span className="font-semibold text-zinc-100">
-                          Label / Sync Publisher
-                        </span>
-                        <span className="text-xs text-zinc-500 ml-2">Commercial Exploitation Share</span>
-                      </div>
-                      <div className="flex items-center gap-3 tabular-nums">
-                        <span className="text-xs text-zinc-500">
-                          Net:{' '}
-                          <strong className="text-zinc-100 font-mono">
-                            {formatEur(labelPayoutEur)}
-                          </strong>
-                        </span>
-                        <div className="flex items-center border border-white/15 rounded-lg bg-[#121214] overflow-hidden focus-within:ring-2 focus-within:ring-[#2563EB]">
-                          <input
-                            type="number"
-                            min={0}
-                            max={100}
-                            step={0.5}
-                            disabled={isTrackCleared}
-                            aria-label="Label split percentage"
-                            value={labelSplit}
-                            onChange={(e) => {
-                              setLabelSplit(clampPercent(e.target.value));
-                              setSelectedPreset('CUSTOM');
-                            }}
-                            className="w-16 bg-transparent px-2 py-1 text-right text-sm font-mono font-semibold text-zinc-100 tabular-nums focus:outline-none disabled:bg-white/5 disabled:text-zinc-500"
-                          />
-                          <span className="px-2 py-1 text-xs text-zinc-500 bg-[#222226] border-l border-white/[0.08]">
-                            %
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      step={0.5}
-                      disabled={isTrackCleared}
-                      aria-label="Label split slider"
-                      value={labelSplit}
-                      onChange={(e) => {
-                        setLabelSplit(clampPercent(e.target.value));
-                        setSelectedPreset('CUSTOM');
-                      }}
-                      className="w-full accent-[#2563EB] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                    />
-                  </div>
-
-                  {!isSplitValid && !isTrackCleared && (
-                    <div className="bg-amber-500/10 border border-amber-500/20 rounded-xl p-3 flex items-center justify-between gap-3 text-xs text-amber-200 tabular-nums">
-                      <div className="flex items-center gap-2">
-                        <AlertCircle className="w-4 h-4 text-amber-300 shrink-0" />
-                        <span>
-                          {splitDelta > 0
-                            ? `${splitDelta.toFixed(1)}% remaining to reach exactly 100.0%.`
-                            : `Exceeded 100.0% by ${Math.abs(splitDelta).toFixed(1)}%.`}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={handleAutoBalance}
-                        className="font-bold underline hover:text-amber-100 shrink-0"
-                      >
-                        Fix to 100.0%
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Streaming Royalty Simulator (Post-Release DSP Backend) */}
-                  <div className="pt-4 border-t border-white/[0.08]">
-                    <div className="bg-white/[0.03] border border-white/[0.08] rounded-xl p-4 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <TrendingUp className="w-4 h-4 text-blue-400" />
-                          <span className="text-xs font-bold text-zinc-100">
-                            Post-Release Streaming Royalty Simulator (DSP Backend)
-                          </span>
-                        </div>
-                        <span className="text-xs font-mono font-bold text-blue-400 bg-[#2563EB]/10 border border-[#2563EB]/30 px-2.5 py-0.5 rounded-full tabular-nums">
-                          {projectedStreams.toLocaleString('en-US')} streams
-                        </span>
-                      </div>
-
+                    <label className="flex items-center gap-1 text-xs text-zinc-400">
                       <input
-                        type="range"
-                        min={100000}
-                        max={5000000}
-                        step={50000}
-                        aria-label="Projected DSP streams volume"
-                        value={projectedStreams}
-                        onChange={(e) => setProjectedStreams(Number(e.target.value))}
-                        className="w-full accent-[#2563EB] cursor-pointer"
-                      />
-
-                      <div className="grid grid-cols-3 gap-2.5 pt-1 text-xs tabular-nums">
-                        <div className="bg-[#18181B] border border-white/[0.08] rounded-lg p-2.5">
-                          <span className="text-zinc-500 block">
-                            Lead Creator ({creatorSplit.toFixed(1)}%)
-                          </span>
-                          <span className="font-mono font-bold text-zinc-100 text-sm mt-0.5 block">
-                            {formatEur(creatorStreamNetEur)}
-                          </span>
-                        </div>
-                        <div className="bg-[#18181B] border border-white/[0.08] rounded-lg p-2.5">
-                          <span className="text-zinc-500 block">
-                            Co-Producer ({coProducerSplit.toFixed(1)}%)
-                          </span>
-                          <span className="font-mono font-bold text-zinc-100 text-sm mt-0.5 block">
-                            {formatEur(coProducerStreamNetEur)}
-                          </span>
-                        </div>
-                        <div className="bg-[#18181B] border border-white/[0.08] rounded-lg p-2.5">
-                          <span className="text-zinc-500 block">
-                            Label ({labelSplit.toFixed(1)}%)
-                          </span>
-                          <span className="font-mono font-bold text-zinc-100 text-sm mt-0.5 block">
-                            {formatEur(labelStreamNetEur)}
-                          </span>
-                        </div>
-                      </div>
-
-                      <p className="text-[11px] text-zinc-500 tabular-nums">
-                        Assumptions: €{BLENDED_STREAM_RATE_EUR.toFixed(4)} blended DSP rate (Spotify, Apple Music & YouTube), less {(PLATFORM_FEE_RATE * 100).toFixed(0)}% ClearVault fee
-                        {taxRegime === 'RO_INDIVIDUAL' ? ' and 10.0% individual withholding tax.' : '.'}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Card 3: Legal Entity, Tax Routing & Commercial Scope */}
-              <div className="bg-[#18181B] border border-white/[0.08] rounded-2xl overflow-hidden shadow-2xs">
-                <div className="p-5 border-b border-white/[0.08] flex items-center gap-2.5">
-                  <div className="w-9 h-9 rounded-xl bg-[#2563EB]/10 border border-[#2563EB]/30 text-blue-400 flex items-center justify-center">
-                    <Landmark className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <h3 className="text-base font-bold text-zinc-100">
-                      Legal Entity, Tax Routing & Commercial Scope
-                    </h3>
-                    <p className="text-xs text-zinc-400">
-                      Entity details, tax jurisdiction, and licensing scope written into the PDF contract and payout ledger.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="p-5 space-y-4">
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <div>
-                      <label className="block text-xs font-semibold text-zinc-300 mb-1.5">
-                        Legal Entity Type
-                      </label>
-                      <div className="grid grid-cols-3 gap-1.5 bg-white/5 p-1 rounded-xl border border-white/[0.08]">
-                        {(['SRL', 'PFA', 'INDIVIDUAL'] as const).map((typeOption) => (
-                          <button
-                            key={typeOption}
-                            type="button"
-                            disabled={isTrackCleared}
-                            onClick={() => handleEntityTypeChange(typeOption)}
-                            className={`py-1.5 px-2 rounded-lg text-xs font-semibold transition-all duration-150 disabled:cursor-not-allowed ${
-                              entityType === typeOption
-                                ? 'bg-[#18181B] text-zinc-100 shadow-2xs border border-white/[0.08]'
-                                : 'text-zinc-400 hover:text-white'
-                            }`}
-                          >
-                            {typeOption === 'INDIVIDUAL' ? 'PF (Individual)' : typeOption}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div>
-                      <label
-                        htmlFor="fiscal-tax-id"
-                        className="block text-xs font-semibold text-zinc-300 mb-1.5"
-                      >
-                        {entityType === 'INDIVIDUAL' ? 'CNP / Verified KYC ID' : 'CUI / VAT / Tax ID'}
-                      </label>
-                      <input
-                        id="fiscal-tax-id"
-                        type="text"
+                        type="number"
+                        min={0}
+                        max={100}
+                        step={0.5}
+                        aria-label={e.pctAria(row.role)}
+                        value={row.pct}
                         disabled={isTrackCleared}
-                        value={taxIdInput}
-                        onChange={(e) => setTaxIdInput(e.target.value)}
-                        placeholder={
-                          entityType === 'INDIVIDUAL' ? 'e.g. KYC-RO-8821' : 'e.g. RO42981044'
-                        }
-                        className={`w-full bg-[#121214] border rounded-xl px-3 py-2 text-sm font-mono text-zinc-100 focus:outline-none focus-visible:ring-2 disabled:bg-white/5 disabled:text-zinc-500 ${
-                          taxValidation.valid
-                            ? 'border-white/[0.08] focus:border-[#2563EB] focus-visible:ring-[#2563EB]'
-                            : 'border-rose-500/30 focus:border-red-600 focus-visible:ring-red-500'
-                        }`}
+                        onChange={(ev) => {
+                          row.set(clampPercent(ev.target.value));
+                          setSelectedPreset('CUSTOM');
+                        }}
+                        className="w-20 rounded-lg border border-white/[0.1] bg-[#0F1117] px-2 py-1.5 text-right text-sm text-white [color-scheme:dark] focus:border-[#2563EB] focus:outline-none disabled:cursor-not-allowed disabled:text-zinc-500"
                       />
-                    </div>
-
-                    <div>
-                      <label
-                        htmlFor="tax-regime-select"
-                        className="block text-xs font-semibold text-zinc-300 mb-1.5"
-                      >
-                        Tax & Settlement Regime
-                      </label>
-                      <div className="relative">
-                        <select
-                          id="tax-regime-select"
-                          disabled={isTrackCleared}
-                          value={taxRegime}
-                          onChange={(e) => setTaxRegime(e.target.value as TaxRegime)}
-                          className="w-full appearance-none [color-scheme:dark] bg-[#121214] border border-white/15 rounded-xl pl-3 pr-8 py-2 text-sm text-zinc-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] disabled:bg-white/5 disabled:text-zinc-500"
-                        >
-                          {allowedRegimes.map((regimeKey) => (
-                            <option key={regimeKey} value={regimeKey}>
-                              {TAX_REGIME_OPTIONS[regimeKey].badge} — {TAX_REGIME_OPTIONS[regimeKey].shortLabel}
-                            </option>
-                          ))}
-                        </select>
-                        <ChevronDown className="w-4 h-4 text-zinc-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
-                      </div>
-                    </div>
-                  </div>
-
-                  {!taxValidation.valid && taxValidation.error && (
-                    <div className="bg-rose-500/10 border border-rose-500/20 rounded-xl px-3.5 py-2.5 flex items-center gap-2 text-xs text-rose-300">
-                      <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
-                      <span>{taxValidation.error}</span>
-                    </div>
-                  )}
-
-                  <div className="bg-[#222226] border border-white/[0.08] rounded-xl p-3.5 flex items-start gap-2.5 text-xs text-zinc-400">
-                    {entityType === 'INDIVIDUAL' ? (
-                      <User className="w-4 h-4 text-zinc-500 shrink-0 mt-0.5" />
-                    ) : (
-                      <Building2 className="w-4 h-4 text-blue-400 shrink-0 mt-0.5" />
-                    )}
-                    <div className="space-y-1">
-                      <div>
-                        <span className="font-bold text-zinc-100">
-                          {TAX_REGIME_OPTIONS[taxRegime].label}:{' '}
-                        </span>
-                        <span>{TAX_REGIME_OPTIONS[taxRegime].note}</span>
-                      </div>
-                      <div className="text-[11px] text-zinc-500">
-                        Channel: {TAX_REGIME_OPTIONS[taxRegime].settlementChannel}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="deal-scope-notes"
-                      className="block text-xs font-semibold text-zinc-300 mb-1.5"
-                    >
-                      Commercial Licensing Scope (Included in PDF Clause 3.3)
+                      %
                     </label>
-                    <textarea
-                      id="deal-scope-notes"
-                      rows={3}
-                      disabled={isTrackCleared}
-                      value={dealNotes}
-                      onChange={(e) => setDealNotes(e.target.value)}
-                      className="w-full resize-y bg-[#121214] border border-white/15 rounded-xl px-3 py-2 text-xs leading-relaxed text-zinc-200 whitespace-pre-wrap break-words focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] disabled:bg-white/5 disabled:text-zinc-400"
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
+                    <span className="w-28 text-right">
+                      <span className="block text-sm font-semibold text-white">{formatEur(row.net)}</span>
+                      {row.tax > 0 && <span className="block text-[11px] text-amber-300">{e.withheld(formatEur(row.tax))}</span>}
+                    </span>
+                  </li>
+                ))}
+              </ul>
 
-            {/* Right Column (1/3): Escrow Summary, Seal Deal Action & PDF / ZIP Exports */}
-            <div className="space-y-4">
-              <div id="deal-step-3" className="scroll-mt-4 bg-[#18181B] border border-white/[0.08] rounded-2xl p-5 space-y-4 shadow-2xs sticky top-4">
-                <div className="flex items-center justify-between">
-                  <h4 className="text-sm font-bold text-zinc-100">Escrow & Split Summary</h4>
-                  <span className="text-xs font-semibold text-blue-400 bg-[#2563EB]/10 border border-[#2563EB]/30 px-2.5 py-0.5 rounded-full">
-                    {TAX_REGIME_OPTIONS[taxRegime].badge}
-                  </span>
-                </div>
-
-                <div>
-                  <span className="text-[11px] font-semibold text-zinc-500 uppercase tracking-wider">
-                    Gross Deal Value
-                  </span>
-                  <div className="text-3xl font-bold text-zinc-100 tracking-tight tabular-nums mt-0.5">
-                    {formatEur(grossEur)}{' '}
-                    <span className="text-sm font-normal text-zinc-500">EUR</span>
-                  </div>
-                  {!isTrackCleared && (
-                    <label className="mt-2 flex items-center gap-2 text-[11px] text-zinc-400">
-                      <span>Edit gross (€)</span>
+              {!isTrackCleared && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-zinc-500">{e.presets}</span>
+                  {DEAL_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      title={preset.description}
+                      onClick={() => handleApplyPreset(preset)}
+                      className={`rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${selectedPreset === preset.id ? 'border-[#2563EB]/60 bg-[#2563EB]/15 text-blue-200' : 'border-white/[0.1] text-zinc-400 hover:text-white'}`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                  {!isSplitValid && (
+                    <button type="button" onClick={handleAutoBalance} className="rounded-full border border-amber-500/30 px-2.5 py-0.5 text-[11px] text-amber-300 hover:text-amber-100">
+                      {e.autoBalance(`${splitDelta > 0 ? '+' : ''}${splitDelta.toFixed(1)}%`)}
+                    </button>
+                  )}
+                  {!deal && (
+                    <label className="ml-auto flex items-center gap-1.5 text-[11px] text-zinc-400">
+                      {e.editGross}
                       <input
                         type="number"
                         min={0}
                         step={50}
                         value={grossEur}
-                        onChange={(e) => {
-                          const v = Number.parseFloat(e.target.value);
+                        onChange={(ev) => {
+                          const v = Number.parseFloat(ev.target.value);
                           setGrossById((prev) => ({ ...prev, [track.id]: Number.isFinite(v) ? Math.max(0, Math.round(v * 100) / 100) : 0 }));
                         }}
-                        className="w-28 bg-[#121214] border border-white/15 rounded-lg px-2 py-1 text-xs font-mono tabular-nums text-zinc-100 [color-scheme:dark] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+                        className="w-24 rounded-lg border border-white/[0.1] bg-[#0F1117] px-2 py-1 text-right text-xs text-white tabular-nums [color-scheme:dark] focus:border-[#2563EB] focus:outline-none"
                       />
                     </label>
                   )}
-                  {!isTrackCleared && (
-                    <ModularCounterOffer key={track.id} onAccept={(eur) => setGrossById((prev) => ({ ...prev, [track.id]: eur }))} />
-                  )}
                 </div>
+              )}
 
-                {/* Fee & Net Distributable Breakdown */}
-                <ol className="space-y-2 pt-3 border-t border-white/[0.08] text-sm tabular-nums">
-                  <li className="flex justify-between text-zinc-300">
-                    <span><span className="text-zinc-500">1.</span> Gross value</span>
-                    <span className="font-mono text-zinc-100">{formatEur(grossEur)}</span>
-                  </li>
-                  <li className="flex justify-between text-zinc-400">
-                    <span><span className="text-zinc-500">2.</span> Platform fee ({(PLATFORM_FEE_RATE * 100).toFixed(1)}%)</span>
-                    <span className="font-mono text-zinc-100">−{formatEur(platformFeeEur)}</span>
-                  </li>
-                  <li className="flex justify-between font-semibold text-zinc-100">
-                    <span><span className="text-zinc-500 font-normal">3.</span> Net distributable pool ({((1 - PLATFORM_FEE_RATE) * 100).toFixed(1)}%)</span>
-                    <span className="font-mono">{formatEur(netEscrowEur)}</span>
-                  </li>
-                </ol>
-
-                {/* Beneficiary Breakdown: split share → withholding at source → net payout */}
-                <div className="bg-[#222226] border border-white/[0.08] rounded-xl p-3.5 space-y-2.5 text-xs tabular-nums">
-                  <div className="flex justify-between text-zinc-500 font-semibold uppercase tracking-wider text-[10px]">
-                    <span>4. Split distribution ({totalSplitPercent.toFixed(1)}%)</span>
-                    <span>5. Withholding → Net</span>
-                  </div>
-                  {payoutRows.map((row) => (
-                    <div key={row.label} className="space-y-0.5">
-                      <div className="flex justify-between gap-2 text-zinc-300">
-                        <span className="min-w-0 break-words">
-                          {row.label} <span className="text-zinc-500">({row.pct.toFixed(1)}% • {row.entity})</span>
-                        </span>
-                        <span className="font-mono text-zinc-400 shrink-0">{formatEur(row.gross)}</span>
-                      </div>
-                      <div className={`flex justify-between gap-2 pl-2 border-l-2 ${row.tax > 0 ? 'border-amber-500/40 text-amber-300' : 'border-white/10 text-zinc-500'}`}>
-                        <span>
-                          {row.rate > 0 ? `Withheld at source ${(row.rate * 100).toFixed(1)}% (RO PF)` : 'No withholding (0% • PFA / SRL B2B)'}
-                          {row.tax > 0 && <span className="font-mono"> −{formatEur(row.tax)}</span>}
-                        </span>
-                        <span className="font-mono font-bold text-zinc-100 shrink-0">{formatEur(row.net)}</span>
-                      </div>
-                    </div>
+              <div>
+                <p className="text-[11px] font-medium uppercase tracking-wider text-zinc-500">{e.checklist}</p>
+                <ul aria-label={e.checklist} className="mt-2 grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                  {[
+                    { k: e.cC2pa, ok: !isBlockedByCompliance, v: isBlockedByCompliance ? e.blocked : e.verified },
+                    { k: e.cSample, ok: sampleOk, v: sampleLabel },
+                    { k: e.cSplit, ok: isSplitValid, v: isSplitValid ? e.balanced : `${totalSplitPercent.toFixed(1)}%` },
+                  ].map((c) => (
+                    <li key={c.k} className={`flex items-start gap-1.5 rounded-lg border px-2.5 py-2 ${c.ok ? 'border-emerald-500/20 text-emerald-300' : 'border-rose-500/25 text-rose-300'}`}>
+                      {c.ok ? <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-px" /> : <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-px" />}
+                      <span className="min-w-0">
+                        <span className="block text-zinc-400">{c.k}</span>
+                        <span className="block font-medium break-words">{c.v}</span>
+                      </span>
+                    </li>
                   ))}
-                  <div className="flex justify-between pt-2 border-t border-white/[0.08] text-zinc-300">
-                    <span>Net paid out{withholdingTaxEur > 0 ? ` • tax withheld ${formatEur(withholdingTaxEur)}` : ''}</span>
-                    <span className="font-mono font-bold text-zinc-100">{formatEur(totalDistributedNetEur)}</span>
-                  </div>
-                </div>
+                </ul>
+              </div>
 
-                {/* Legal Attestation Checkbox */}
-                <label
-                  className={`flex items-start gap-2.5 text-xs select-none pt-1 leading-relaxed ${
-                    isBlockedByCompliance || isTrackCleared
-                      ? 'text-zinc-400 cursor-not-allowed'
-                      : 'text-zinc-300 cursor-pointer'
-                  }`}
-                >
-                  <input
-                    type="checkbox"
-                    checked={legalConsentChecked}
-                    onChange={(e) => setLegalConsentChecked(e.target.checked)}
-                    disabled={isBlockedByCompliance || isTrackCleared}
-                    className="mt-0.5 rounded border-white/15 bg-[#121214] accent-[#2563EB] [color-scheme:dark] focus:ring-[#2563EB]"
-                  />
-                  <span>
-                    I confirm the <strong>EU AI Act</strong> anti-voice-cloning warranty (no AI-cloned voice or likeness), accept the commercial licensing scope and escrow terms above, and authorize locking the funds in escrow.
-                  </span>
-                </label>
-
-                {!isTrackCleared && (
-                  <ul aria-label="Seal requirements" className="space-y-1 text-[11px]">
-                    {[
-                      { ok: !track.isAiQuarantined, label: 'Not in AI quarantine' },
-                      { ok: track.c2paVerified, label: 'C2PA provenance verified' },
-                      { ok: isSplitValid, label: `Splits total 100.0% (now ${totalSplitPercent.toFixed(1)}%)` },
-                      { ok: taxValidation.valid, label: 'Tax / KYC ID valid' },
-                      { ok: legalConsentChecked, label: 'Legal consent checked' },
-                    ].map((req) => (
-                      <li key={req.label} className={`flex items-center gap-1.5 tabular-nums ${req.ok ? 'text-emerald-400' : 'text-zinc-500'}`}>
-                        {req.ok ? <CheckCircle2 className="w-3.5 h-3.5 shrink-0" /> : <AlertCircle className="w-3.5 h-3.5 shrink-0" />}
-                        <span>{req.label}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-
-                {/* Primary CTA: Seal Deal & Lock Escrow */}
-                {!isTrackCleared ? (
-                  <button
-                    type="button"
-                    onClick={handleExecuteEscrow}
-                    disabled={!canExecuteEscrow}
-                    className={`w-full inline-flex items-center justify-center gap-2 px-4 py-3 font-semibold text-sm rounded-xl transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2 focus-visible:ring-offset-[#121214] ${
-                      canExecuteEscrow
-                        ? 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white cursor-pointer shadow-xs'
-                        : 'bg-white/5 text-zinc-400 border border-white/[0.08] cursor-not-allowed'
-                    }`}
-                  >
-                    {isExecutingEscrow ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>Sealing Escrow &amp; Signing...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Stamp className="w-4 h-4" />
-                        <span>
-                          {track.isAiQuarantined
-                            ? 'Blocked by AI Quarantine'
-                            : isBlockedByCompliance
-                            ? 'Blocked: C2PA Provenance Missing'
-                            : !isSplitValid
-                            ? `Balance Split (${totalSplitPercent.toFixed(1)}% / 100%)`
-                            : !taxValidation.valid
-                            ? 'Verify Tax / KYC ID'
-                            : !legalConsentChecked
-                            ? 'Check Legal Consent First'
-                            : 'Seal Deal & Lock Escrow'}
-                        </span>
-                      </>
-                    )}
-                  </button>
-                ) : (
-                  <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-xl p-3.5 text-xs text-emerald-200 space-y-1">
-                    <div className="flex items-center gap-1.5 font-bold">
-                      <BadgeCheck className="w-4 h-4 text-emerald-400" />
-                      <span>Deal Sealed &amp; Rights Cleared</span>
+              {/* Escrow action zone: fund -> release -> settled */}
+              <div className="space-y-3 border-t border-white/[0.06] pt-4">
+                {settled ? (
+                  <p role="status" className="flex items-center gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2.5 text-sm font-medium text-emerald-300">
+                    <Unlock className="w-4 h-4 shrink-0" />
+                    {e.settled}
+                  </p>
+                ) : isTrackCleared ? (
+                  <>
+                    <p role="status" className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/25 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200 tabular-nums">
+                      <Lock className="w-4 h-4 shrink-0" />
+                      {receipt ? e.fundedTx(formatEur(grossEur), receipt.transactionId, receipt.sealCertificateCode) : e.funded(formatEur(grossEur))}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button type="button" onClick={handleRelease} className="inline-flex items-center gap-2 rounded-lg bg-[#2563EB] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#1D4ED8]">
+                        <Unlock className="w-4 h-4" />
+                        {e.release}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAmendingById((prev) => ({ ...prev, [track.id]: true }));
+                          setLegalConsentChecked(false);
+                          logAudit(track.id, 'Amendment opened: splits unlocked, consent must be given again');
+                        }}
+                        className="rounded-lg border border-white/[0.1] bg-white/[0.05] px-4 py-2.5 text-sm font-medium text-zinc-200 transition-colors hover:bg-white/[0.1]"
+                      >
+                        {e.amend}
+                      </button>
                     </div>
-                    {receipt && (
-                      <>
-                        <p className="font-mono text-[11px] text-emerald-300 tabular-nums">
-                          TX: {receipt.transactionId}
-                        </p>
-                        <p className="font-mono text-[11px] text-emerald-400 tabular-nums">
-                          Seal: {receipt.sealCertificateCode}
-                        </p>
-                      </>
+                  </>
+                ) : (
+                  <>
+                    <label className={`flex items-start gap-2.5 text-xs leading-relaxed ${isBlockedByCompliance ? 'text-zinc-500 cursor-not-allowed' : 'text-zinc-300 cursor-pointer'}`}>
+                      <input
+                        type="checkbox"
+                        checked={legalConsentChecked}
+                        onChange={(ev) => setLegalConsentChecked(ev.target.checked)}
+                        disabled={isBlockedByCompliance}
+                        className="mt-0.5 accent-[#2563EB] [color-scheme:dark]"
+                      />
+                      <span>{e.consent}</span>
+                    </label>
+                    {!taxValidation.valid && <p className="text-xs text-rose-300">{e.taxFirst}</p>}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleExecuteEscrow}
+                        disabled={!canExecuteEscrow}
+                        className="inline-flex items-center gap-2 rounded-lg bg-[#2563EB] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        {isExecutingEscrow ? <Loader2 className="w-4 h-4 animate-spin" /> : <Lock className="w-4 h-4" />}
+                        {isExecutingEscrow ? e.funding : e.fund(eur0(grossEur))}
+                      </button>
+                      {onProposeSplit && (
+                        <button type="button" onClick={onProposeSplit} className="rounded-lg border border-white/[0.1] bg-white/[0.05] px-4 py-2.5 text-sm font-medium text-zinc-200 transition-colors hover:bg-white/[0.1]">
+                          {e.propose}
+                        </button>
+                      )}
+                    </div>
+                    {!canExecuteEscrow && !isExecutingEscrow && (
+                      <p className="text-[11px] text-zinc-500">
+                        {e.needs}{' '}
+                        {[
+                          isBlockedByCompliance && e.cC2pa,
+                          !isSplitValid && e.cSplit,
+                          !taxValidation.valid && e.taxId,
+                          !legalConsentChecked && e.consentShort,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAmendingById((prev) => ({ ...prev, [track.id]: true }));
-                        setLegalConsentChecked(false);
-                        logAudit(track.id, 'Amendment opened: splits unlocked, consent must be given again');
-                      }}
-                      className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-200 underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] rounded"
-                    >
-                      <Unlock className="w-3.5 h-3.5" />
-                      Amend deal (unlock splits)
-                    </button>
-                  </div>
+                  </>
                 )}
 
                 {auditLog.length > 0 && (
                   <div className="space-y-1.5">
-                    <span className="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider">Deal audit timeline</span>
+                    <p className="text-[11px] font-medium uppercase tracking-wider text-zinc-500">{e.timeline}</p>
                     <ol className="space-y-1.5 border-l border-white/10 pl-3">
                       {auditLog.map((entry, i) => (
                         <li key={i} className="text-[11px] leading-relaxed text-zinc-300">
@@ -3947,112 +3328,237 @@ export default function DealEscrowAndLegal({
                     </ol>
                   </div>
                 )}
+              </div>
+            </section>
 
-                {/* Real Export Actions: Formal Legal PDF Contract & Sync Bundle ZIP */}
-                <div className="pt-3 border-t border-white/[0.08] space-y-2">
-                  <button
-                    type="button"
-                    onClick={handleDownloadPdf}
-                    disabled={isBlockedByCompliance}
-                    className={`w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-semibold rounded-xl border transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
-                      isBlockedByCompliance
-                        ? 'bg-[#222226] text-zinc-400 border-white/[0.08] cursor-not-allowed'
-                        : 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white border-[#2563EB] cursor-pointer'
-                    }`}
-                  >
-                    <FileText className="w-4 h-4 text-amber-400" />
-                    <span>
-                      {isTrackCleared
-                        ? 'Download Sealed Legal PDF'
-                        : 'Preview Legal Contract (PDF)'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleDownloadSyncZip}
-                    disabled={isBlockedByCompliance || isBuildingZip}
-                    className={`w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 text-xs font-semibold rounded-xl border transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
-                      isBlockedByCompliance
-                        ? 'bg-[#222226] text-zinc-400 border-white/[0.08] cursor-not-allowed'
-                        : 'bg-[#18181B] hover:bg-white/5 text-zinc-100 border-white/[0.08] cursor-pointer'
-                    }`}
-                  >
-                    <Archive className="w-4 h-4 text-blue-400" />
-                    <span>
-                      {isBuildingZip
-                        ? 'Generating Sync ZIP...'
-                        : 'Download Sync Bundle (.ZIP)'}
-                    </span>
-                  </button>
-
-                  {lastExportNotice && (
-                    <p className="text-[11px] font-medium text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 rounded-lg px-3 py-2">
-                      {lastExportNotice}
-                    </p>
-                  )}
+            {/* Right: Annex A contract & C2PA legal vault */}
+            <section aria-label={e.annexTitle} className="lg:col-span-5 bg-[#15171E] border border-white/[0.08] rounded-xl p-5 flex flex-col justify-between space-y-5">
+              <div>
+                <h3 className="text-base font-semibold text-white">{e.annexTitle}</h3>
+                <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-xs tabular-nums">
+                  {(
+                    [
+                      [e.fContract, contractId],
+                      [e.fLicensor, `${track.creatorName} (${entityType === 'INDIVIDUAL' ? 'PF' : entityType})`],
+                      [e.fLicensee, licensee ?? 'Label / sync partner'],
+                      [e.fSha, track.sha256Hash],
+                      [e.fSample, sampleLabel],
+                      [e.fLaw, e.law],
+                    ] as const
+                  ).map(([k, v]) => (
+                    <div key={k} className="contents">
+                      <dt className="text-zinc-500">{k}</dt>
+                      <dd className={`text-zinc-200 ${k === e.fSha ? 'font-mono text-[11px] break-all' : 'break-words'}`}>{v}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+              <div>
+                <p className="text-[11px] font-medium uppercase tracking-wider text-zinc-500">{e.clauses}</p>
+                <div tabIndex={0} aria-label={e.clauses} className="mt-2 bg-[#0D0F14] border border-white/[0.06] rounded-lg p-3.5 text-xs text-zinc-300 font-mono max-h-48 overflow-y-auto space-y-2 leading-relaxed">
+                  <p>{recitalPlain}</p>
+                  {legalClausesPlain.map((c) => (
+                    <p key={c.slice(0, 12)}>{c}</p>
+                  ))}
+                  <p className="text-zinc-400">
+                    {ANNEX_A_TITLE}: {sampleClearance ? `${sampleClearance.status} · ${sampleClearance.score}/100 · ${sampleClearance.declaration}${sampleClearance.license ? ` · ${sampleClearance.license}` : ''}` : 'NO_FORENSIC_REPORT'}
+                  </p>
                 </div>
               </div>
-            </div>
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={handleDownloadPdf}
+                  disabled={isBlockedByCompliance}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <FileText className="w-4 h-4" />
+                  {e.pdf}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportManifest}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-white/[0.1] bg-white/[0.05] px-4 py-2.5 text-sm font-medium text-zinc-100 transition-colors hover:bg-white/[0.1]"
+                >
+                  <Fingerprint className="w-4 h-4" />
+                  {e.manifest}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadSyncZip}
+                  disabled={isBlockedByCompliance || isBuildingZip}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-1.5 text-xs font-medium text-zinc-400 transition-colors hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Archive className="w-3.5 h-3.5" />
+                  {isBuildingZip ? e.zipBusy : e.zip}
+                </button>
+                {lastExportNotice && (
+                  <p role="status" className="text-[11px] font-medium text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 rounded-lg px-3 py-2 break-words">
+                    {lastExportNotice}
+                  </p>
+                )}
+              </div>
+            </section>
           </div>
 
-          {/* Session Sealed Deals Ledger (Audit Trail) */}
-          {clearedHistoryList.length > 0 && (
-            <div className="bg-[#18181B] border border-white/[0.08] rounded-2xl overflow-hidden shadow-2xs">
-              <div className="p-4 border-b border-white/[0.08] bg-white/[0.03] flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <History className="w-4 h-4 text-blue-400" />
-                  <h3 className="text-sm font-bold text-zinc-100">
-                    Sealed Escrow Transactions Ledger ({clearedHistoryList.length})
-                  </h3>
+          {/* Deal terms: legal entity, tax routing & scope (feeds the PDF clause 3.3 and the Fund gate) */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <section aria-label={e.terms} className="lg:col-span-7 bg-[#15171E] border border-white/[0.08] rounded-xl p-5 space-y-4">
+              <h3 className="flex items-center gap-2 text-base font-semibold text-white">
+                <Landmark className="w-4 h-4 text-zinc-400" />
+                {e.terms}
+              </h3>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div>
+                  <span className="block text-xs font-medium text-zinc-400 mb-1.5">{e.entity}</span>
+                  <div className="grid grid-cols-3 gap-1 rounded-lg border border-white/[0.08] bg-[#0F1117] p-0.5">
+                    {(['SRL', 'PFA', 'INDIVIDUAL'] as const).map((typeOption) => (
+                      <button
+                        key={typeOption}
+                        type="button"
+                        disabled={isTrackCleared}
+                        onClick={() => handleEntityTypeChange(typeOption)}
+                        className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed ${entityType === typeOption ? 'bg-white/[0.08] text-white' : 'text-zinc-400 hover:text-white'}`}
+                      >
+                        {typeOption === 'INDIVIDUAL' ? 'PF' : typeOption}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <span className="text-xs text-zinc-500">Audit Trail &amp; Contract Archive</span>
+                <div>
+                  <label htmlFor="fiscal-tax-id" className="block text-xs font-medium text-zinc-400 mb-1.5">
+                    {entityType === 'INDIVIDUAL' ? 'CNP / KYC ID' : 'CUI / VAT / Tax ID'}
+                  </label>
+                  <input
+                    id="fiscal-tax-id"
+                    type="text"
+                    disabled={isTrackCleared}
+                    value={taxIdInput}
+                    onChange={(ev) => setTaxIdInput(ev.target.value)}
+                    placeholder={entityType === 'INDIVIDUAL' ? 'KYC-RO-8821' : 'RO42981044'}
+                    className={`w-full rounded-lg border bg-[#0F1117] px-3 py-2 text-sm font-mono text-white focus:outline-none disabled:text-zinc-500 ${taxValidation.valid ? 'border-white/[0.1] focus:border-[#2563EB]' : 'border-rose-500/40'}`}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="tax-regime-select" className="block text-xs font-medium text-zinc-400 mb-1.5">
+                    {e.regime}
+                  </label>
+                  <div className="relative">
+                    <select
+                      id="tax-regime-select"
+                      disabled={isTrackCleared}
+                      value={taxRegime}
+                      onChange={(ev) => setTaxRegime(ev.target.value as TaxRegime)}
+                      className="w-full appearance-none [color-scheme:dark] rounded-lg border border-white/[0.1] bg-[#0F1117] pl-3 pr-8 py-2 text-sm text-white focus:border-[#2563EB] focus:outline-none disabled:text-zinc-500"
+                    >
+                      {allowedRegimes.map((regimeKey) => (
+                        <option key={regimeKey} value={regimeKey}>
+                          {TAX_REGIME_OPTIONS[regimeKey].badge} — {TAX_REGIME_OPTIONS[regimeKey].shortLabel}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="w-4 h-4 text-zinc-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+                  </div>
+                </div>
               </div>
+              {!taxValidation.valid && taxValidation.error && <p className="text-xs text-rose-300">{taxValidation.error}</p>}
+              <p className="flex items-start gap-2 text-xs text-zinc-400">
+                {entityType === 'INDIVIDUAL' ? <User className="w-4 h-4 shrink-0" /> : <Building2 className="w-4 h-4 shrink-0" />}
+                <span>
+                  <span className="font-medium text-zinc-200">{TAX_REGIME_OPTIONS[taxRegime].label}: </span>
+                  {TAX_REGIME_OPTIONS[taxRegime].note} · {TAX_REGIME_OPTIONS[taxRegime].settlementChannel}
+                </span>
+              </p>
+              <div>
+                <label htmlFor="deal-scope-notes" className="block text-xs font-medium text-zinc-400 mb-1.5">
+                  {e.scope}
+                </label>
+                <textarea
+                  id="deal-scope-notes"
+                  rows={3}
+                  disabled={isTrackCleared}
+                  value={dealNotes}
+                  onChange={(ev) => setDealNotes(ev.target.value)}
+                  className="w-full resize-y rounded-lg border border-white/[0.1] bg-[#0F1117] px-3 py-2 text-xs leading-relaxed text-zinc-200 focus:border-[#2563EB] focus:outline-none disabled:text-zinc-500"
+                />
+              </div>
+            </section>
 
+            <section aria-label={e.streams} className="lg:col-span-5 bg-[#15171E] border border-white/[0.08] rounded-xl p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="flex items-center gap-2 text-base font-semibold text-white">
+                  <TrendingUp className="w-4 h-4 text-zinc-400" />
+                  {e.streams}
+                </h3>
+                <span className="text-xs font-semibold text-zinc-300 tabular-nums">{projectedStreams.toLocaleString('en-US')}</span>
+              </div>
+              <input
+                type="range"
+                min={100000}
+                max={5000000}
+                step={50000}
+                aria-label={e.streams}
+                value={projectedStreams}
+                onChange={(ev) => setProjectedStreams(Number(ev.target.value))}
+                className="w-full accent-[#2563EB] cursor-pointer"
+              />
+              <dl className="grid grid-cols-3 gap-2 text-xs tabular-nums">
+                {[
+                  [e.roleArtist, creatorStreamNetEur],
+                  [e.roleTopline, coProducerStreamNetEur],
+                  [e.roleLabel, labelStreamNetEur],
+                ].map(([k, v]) => (
+                  <div key={String(k)} className="rounded-lg border border-white/[0.06] bg-[#0F1117] p-2.5">
+                    <dt className="text-zinc-500 break-words">{k}</dt>
+                    <dd className="mt-0.5 font-semibold text-white">{formatEur(Number(v))}</dd>
+                  </div>
+                ))}
+              </dl>
+              <p className="text-[11px] text-zinc-500 tabular-nums">
+                €{BLENDED_STREAM_RATE_EUR.toFixed(4)} / stream · −{(PLATFORM_FEE_RATE * 100).toFixed(0)}% ClearVault
+                {taxRegime === 'RO_INDIVIDUAL' ? ` · −${(INDIVIDUAL_WITHHOLDING_RATE * 100).toFixed(0)}% PF` : ''}
+              </p>
+            </section>
+          </div>
+
+          {/* Session sealed deals ledger */}
+          {clearedHistoryList.length > 0 && (
+            <section aria-label={e.ledger} className="bg-[#15171E] border border-white/[0.08] rounded-xl overflow-hidden">
+              <h3 className="flex items-center gap-2 border-b border-white/[0.08] px-5 py-3 text-sm font-semibold text-white tabular-nums">
+                <History className="w-4 h-4 text-zinc-400" />
+                {e.ledger} ({clearedHistoryList.length})
+              </h3>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs tabular-nums">
-                  <thead className="bg-[#222226] border-b border-white/[0.08] text-zinc-500 uppercase tracking-wider">
+                  <thead className="text-zinc-500">
                     <tr>
-                      <th className="py-2.5 px-4 font-semibold">Escrow TX</th>
-                      <th className="py-2.5 px-4 font-semibold">Seal Cert</th>
-                      <th className="py-2.5 px-4 font-semibold">Recording</th>
-                      <th className="py-2.5 px-4 font-semibold">Entity &amp; Tax</th>
-                      <th className="py-2.5 px-4 font-semibold">Split (C / P / L)</th>
-                      <th className="py-2.5 px-4 font-semibold text-right">Net Pool</th>
-                      <th className="py-2.5 px-4 font-semibold text-right">Sealed At</th>
+                      {['Escrow TX', 'Seal', e.recording, e.entity, 'Split (C / P / L)', e.netPool, e.sealedAt].map((h, i) => (
+                        <th key={h} className={`py-2.5 px-4 font-medium ${i >= 5 ? 'text-right' : ''}`}>
+                          {h}
+                        </th>
+                      ))}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/[0.06]">
                     {clearedHistoryList.map((item) => (
-                      <tr key={item.transactionId} className="hover:bg-white/5">
-                        <td className="py-3 px-4 font-mono font-semibold text-blue-400">
-                          {item.transactionId}
-                        </td>
-                        <td className="py-3 px-4 font-mono text-zinc-300">
-                          {item.sealCertificateCode}
-                        </td>
-                        <td className="py-3 px-4 font-semibold text-zinc-100">
-                          {item.trackTitle}
-                        </td>
+                      <tr key={item.transactionId}>
+                        <td className="py-3 px-4 font-mono text-blue-300">{item.transactionId}</td>
+                        <td className="py-3 px-4 font-mono text-zinc-300">{item.sealCertificateCode}</td>
+                        <td className="py-3 px-4 font-medium text-white">{item.trackTitle}</td>
                         <td className="py-3 px-4 text-zinc-400">
-                          {item.entityType} • {item.taxId} ({TAX_REGIME_OPTIONS[item.taxRegime].badge})
+                          {item.entityType} · {item.taxId} ({TAX_REGIME_OPTIONS[item.taxRegime].badge})
                         </td>
                         <td className="py-3 px-4 font-mono text-zinc-300">
-                          {item.creatorSplit.toFixed(1)}% / {item.coProducerSplit.toFixed(1)}% /{' '}
-                          {item.labelSplit.toFixed(1)}%
+                          {item.creatorSplit.toFixed(1)}% / {item.coProducerSplit.toFixed(1)}% / {item.labelSplit.toFixed(1)}%
                         </td>
-                        <td className="py-3 px-4 font-mono font-bold text-zinc-100 text-right">
-                          {formatEur(item.netEur)}
-                        </td>
-                        <td className="py-3 px-4 text-zinc-500 text-right">
-                          {item.clearedAtReadable}
-                        </td>
+                        <td className="py-3 px-4 text-right font-semibold text-white">{formatEur(item.netEur)}</td>
+                        <td className="py-3 px-4 text-right text-zinc-500">{item.clearedAtReadable}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
-            </div>
+            </section>
           )}
         </>
       )}

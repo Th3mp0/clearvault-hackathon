@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { analyzeStem, chromaMatch, fft, frameFeatures, nullResidualDb, prepareReference, type StemKind } from '../src/utils/sampleForensicsEngine.ts';
-import { DEMO_LYRICS, LYRICS_REFERENCES, compareLyrics, cosineTf, jaccard, shingles } from '../src/utils/lyricsSimilarity.ts';
+import { DEMO_LYRICS, LYRICS_REFERENCES, compareLyrics, cosineTf, jaccard, sharedSpans, shingles } from '../src/utils/lyricsSimilarity.ts';
+import { lrclibLookup } from '../src/services/lyricsOsint.ts';
 import { classifyVocals } from '../src/utils/vocalPresence.ts';
 
 const A = new URL('../public/audio/', import.meta.url);
@@ -70,6 +71,28 @@ const nd = compareLyrics(DEMO_LYRICS['sub-001'], LYRICS_REFERENCES);
 assert.equal(nd.reference?.id, 'GR-L-204');
 assert.equal(nd.lines.filter((l) => l.score === 1).length, 3, 'three chorus lines copied verbatim');
 assert.ok(nd.lines[0].score < 0.5 && nd.lines[0].stanza === 1 && nd.lines[2].stanza === 2);
+assert.equal(nd.tier, 'high');
+// Tier A: original lyrics share no words with the catalogue, so cadence alone must not name a reference (was Static Bloom).
+const orig = compareLyrics('Mama mea gătește sarmale duminica\nBunicul taie lemne lângă poartă\n\nCopiii aleargă prin grădina verde\nCâinele latră la poștașul nou', LYRICS_REFERENCES);
+assert.equal(orig.tier, 'none');
+assert.equal(orig.reference, null);
+assert.equal(orig.score, 0);
+assert.equal(orig.cadence, 0);
+assert.ok(orig.lines.every((l) => l.refLine === null && l.score === 0), 'no aligned lines without a reference');
+assert.equal(orig.verdict, 'CLEARED');
+// Tier B: one shared phrase names the reference as partial, and only the shared words are marked.
+const part = compareLyrics('Static in the radio, I am waiting for your call\nThe kitchen light is broken and the paint is on the wall\n\nMy brother sold his car and moved away from here\nNobody remembers what we did last year', LYRICS_REFERENCES);
+assert.equal(part.tier, 'partial');
+assert.equal(part.reference?.id, 'SPL-L-118');
+assert.notEqual(part.verdict, 'FLAGGED');
+const marked = sharedSpans(part.lines[0].line, part.reference?.text ?? '').filter((x) => x.hit).map((x) => x.text).join(' ');
+assert.equal(marked, 'Static in the radio,');
+assert.ok(part.lines.slice(1).every((l) => !sharedSpans(l.line, part.reference?.text ?? '').some((x) => x.hit)));
+// LRCLIB: returned lyrics are aligned locally; an unrelated song is dropped, a broken endpoint is null (offline), never a throw.
+const lrc = (rows: unknown) => async () => new Response(JSON.stringify(rows), { status: 200 });
+const hit = await lrclibLookup(DEMO_LYRICS['sub-001'], 'A', 'B', lrc([{ id: 7, trackName: 'Neon Harbour', artistName: 'X', plainLyrics: LYRICS_REFERENCES[0].text }, { id: 8, trackName: 'Other', artistName: 'Y', plainLyrics: 'zebra quartz violin cello under green lamps' }]));
+assert.deepEqual(hit?.map((m) => m.id), [7]);
+assert.equal(await lrclibLookup('a b c d', '', 'T', async () => new Response('err', { status: 500 })), null);
 console.log(`lyrics: Night Drive vs ${nd.reference?.id} containment ${(nd.containment * 100).toFixed(0)}%  jaccard ${(nd.jaccard * 100).toFixed(0)}%  cosine ${(nd.cosine * 100).toFixed(0)}%`);
 console.log('forensics self-check passed');
 

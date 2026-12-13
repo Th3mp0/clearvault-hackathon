@@ -18,7 +18,15 @@ export async function fetchWithTimeout(url: string, init: RequestInit = {}, ms =
 
 export type OsintDork = { site: string; url: string };
 export type OsintCandidate = { title: string; artist: string; url: string; confidence: number };
-export type OsintReport = { status: 'online' | 'offline'; ms: number; candidates: OsintCandidate[]; dorks: OsintDork[]; lyricsMatch: number | null };
+export type LrclibMatch = { id: number; title: string; artist: string; url: string; score: number; stanza: number | null };
+export type OsintReport = {
+  status: 'online' | 'offline';
+  ms: number;
+  candidates: OsintCandidate[];
+  dorks: OsintDork[];
+  lyricsMatch: number | null;
+  lrclib: LrclibMatch[] | null; // null = LRCLIB unreachable
+};
 
 /** The most distinctive line (most words) is the exact phrase searched for. */
 export function hookPhrase(text: string) {
@@ -40,6 +48,44 @@ export function osintDorks(text: string, artist = '', title = ''): OsintDork[] {
   ];
 }
 
+/**
+ * LRCLIB's search matches title, artist and album, not lyric text: so the queries are the track's own title/artist
+ * and its most repeated lines (a chorus usually carries the title). Every lyric it returns is aligned locally and
+ * kept only when the engine finds real word overlap.
+ */
+export function lrclibQueries(text: string, artist = '', title = '') {
+  const lines = (text ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const count = new Map<string, number>();
+  for (const l of lines) count.set(l, (count.get(l) ?? 0) + 1);
+  const hooks = [...count].sort((a, b) => b[1] - a[1] || b[0].length - a[0].length).map(([l]) => l);
+  return [...new Set([`${title} ${artist}`.trim(), ...hooks.slice(0, 2)])].filter(Boolean).slice(0, 3);
+}
+
+type LrclibRow = { id: number; trackName?: string; artistName?: string; plainLyrics?: string | null };
+export async function lrclibLookup(text: string, artist = '', title = '', fetchImpl: Fetch = fetch): Promise<LrclibMatch[] | null> {
+  try {
+    const lists = await Promise.all(
+      lrclibQueries(text, artist, title).map(async (q) => {
+        const res = await fetchWithTimeout(`https://lrclib.net/api/search?q=${encodeURIComponent(q)}`, {}, OSINT_TIMEOUT_MS, fetchImpl);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const body = (await res.json()) as unknown;
+        return (Array.isArray(body) ? body : []).slice(0, 10) as LrclibRow[];
+      }),
+    );
+    const seen = new Set<number>();
+    const out: LrclibMatch[] = [];
+    for (const row of lists.flat()) {
+      if (typeof row?.id !== 'number' || seen.has(row.id) || !row.plainLyrics) continue;
+      seen.add(row.id);
+      const r = compareLyrics(text, [{ id: `LRCLIB-${row.id}`, title: row.trackName ?? '', author: row.artistName ?? '', text: row.plainLyrics }]);
+      if (r.reference) out.push({ id: row.id, title: row.trackName ?? '', artist: row.artistName ?? '', url: `https://lrclib.net/api/get/${row.id}`, score: r.score, stanza: r.matchedStanza });
+    }
+    return out.sort((a, b) => b.score - a.score).slice(0, 5);
+  } catch {
+    return null;
+  }
+}
+
 const sameWords = (a: string, b: string) => {
   const [x, y] = [new Set(normalizeWords(a)), new Set(normalizeWords(b))];
   const inter = [...x].filter((w) => y.has(w)).length;
@@ -57,7 +103,8 @@ export async function osintLookup(
   const t0 = Date.now();
   const dorks = osintDorks(text, artist, title);
   const term = `${title} ${artist}`.trim() || hookPhrase(text);
-  if (!term) return { status: 'offline', ms: 0, candidates: [], dorks, lyricsMatch: null };
+  const lrclib = lrclibLookup(text, artist, title, fetchImpl);
+  if (!term) return { status: 'offline', ms: 0, candidates: [], dorks, lyricsMatch: null, lrclib: await lrclib };
   try {
     const res = await fetchWithTimeout(`https://api.lyrics.ovh/suggest/${encodeURIComponent(term)}`, {}, OSINT_TIMEOUT_MS, fetchImpl);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -76,8 +123,8 @@ export async function osintLookup(
         lyricsMatch = compareLyrics(text, [ref]).score;
       }
     }
-    return { status: 'online', ms: Date.now() - t0, candidates, dorks, lyricsMatch };
+    return { status: 'online', ms: Date.now() - t0, candidates, dorks, lyricsMatch, lrclib: await lrclib };
   } catch {
-    return { status: 'offline', ms: Date.now() - t0, candidates: [], dorks, lyricsMatch: null };
+    return { status: 'offline', ms: Date.now() - t0, candidates: [], dorks, lyricsMatch: null, lrclib: await lrclib };
   }
 }

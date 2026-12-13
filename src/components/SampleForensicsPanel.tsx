@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
-import { Pause, Play, ShieldAlert, ShieldCheck } from 'lucide-react';
-import type { PitchSubmission } from '../types';
+import { useEffect, useRef, useState } from 'react';
+import { Download, Eye, Pause, Play, ShieldAlert, ShieldCheck } from 'lucide-react';
+import type { LicenseReceipt, PitchSubmission } from '../types';
 import { useLang } from '../i18n';
 import { stemFilesFor, transport } from './AudioEngineAndTracer';
 import {
@@ -23,7 +23,6 @@ import {
   LOCAL_REFERENCES,
   certificateCovers,
   checkCertificate,
-  readCertificate,
   type AiDetection,
   type CertificateCheck,
   type CloudMatch,
@@ -49,7 +48,7 @@ export type AuditEntry = { reviewer: string; role: string; at: number; action: '
 
 const KINDS: StemKind[] = ['Drums', 'Bass', 'Vocals', 'Synth'];
 const WAVE_COLS = 120;
-const CARD = 'rounded-2xl border border-white/[0.08] bg-[#18181B] p-5';
+const CARD = 'rounded-xl border border-white/[0.08] bg-[#15171E] p-5';
 const BTN = 'rounded-full border border-white/15 px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-white/30 hover:text-white disabled:cursor-not-allowed disabled:opacity-40';
 const COBALT = 'rounded-full bg-[#2563EB] px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-40';
 const fmtT = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
@@ -72,11 +71,26 @@ const S = {
     declaration: 'Declarație Sample & Copyright',
     original: '100% compoziție și înregistrare originală (zero sample-uri terțe)',
     licensed: 'Conține sample-uri / loop-uri licențiate',
-    certTitle: 'Verificare certificat de licență sample',
-    certUpload: 'Încarcă certificat (.pdf, .json, .png, .jpg)',
-    certValid: 'Atașează licență Splice validă (#SPL-94821)',
-    certBad: 'Atașează licență nepotrivită / expirată',
-    licensor: 'Licențiator',
+    certTitle: 'Copia chitanței / certificatului atașat de Artist',
+    declTitle: 'Declarația Artistului (primită odată cu piesa)',
+    declReadOnly: 'Doar citire: declarația și chitanța le poate modifica doar Artistul, la trimiterea piesei.',
+    badge: { original: '100% Original · Fără sample-uri declarate', licensed: 'Conține sample-uri declarate' },
+    originalNote: 'Artistul a declarat această piesă 100% originală. Rulează scanarea forensică pentru a verifica dacă există sample-uri nedeclarate.',
+    licensedNote: 'Artistul a declarat sample-uri licențiate și a atașat dovada de mai jos. Scanarea verifică dacă sample-ul detectat corespunde chitanței.',
+    missingProof: 'Lipsă dovadă licență — Artistul a declarat sample-uri, dar nu a atașat copia certificatului/chitanței.',
+    fileName: 'Nume fișier',
+    issuer: 'Emitent',
+    uploaded: 'Dată încărcare',
+    viewReceipt: 'Vezi copia chitanței',
+    downloadReceipt: 'Descarcă copia (.pdf / .json)',
+    close: 'Închide',
+    verdict: {
+      original: 'CLEARED — Confirmat 100% Original (nicio discrepanță)',
+      licensed: (id: string) => `CLEARED WITH LICENSE — Sample declarat & chitanță verificată (#${id})`,
+      undeclared: 'FLAGGED — SAMPLE NEDECLARAT DETECTAT (Discrepanță față de declarația Artistului)',
+      invalid: 'FLAGGED — Licență lipsă sau nevalidă pentru sample-ul detectat',
+      noSample: 'CLEARED — Niciun sample detectat (declarația menționa sample-uri licențiate)',
+    },
     pack: 'Pack / Sample',
     licenseId: 'ID licență',
     licensee: 'Licențiat',
@@ -92,7 +106,8 @@ const S = {
     } as Record<string, string>,
     run: 'Rulează scanarea forensică',
     running: 'Se analizează stem-urile…',
-    pickDeclaration: 'Alege declarația înainte de scanare.',
+    ready: 'Pregătit pentru scanare · Baza locală încărcată',
+    lastScan: (n: number) => `Ultima scanare: scor ${n}/100`,
     noStems: 'Piesa nu are cele 4 stem-uri ca fișiere separate; încarcă pachetul complet din „Încarcă demo”.',
     error: 'Fișierele audio nu au putut fi decodate.',
     score: 'Scor autorat uman & clearance',
@@ -137,11 +152,26 @@ const S = {
     declaration: 'Sample & Copyright Declaration',
     original: '100% Original Composition & Recording (Zero 3rd-Party Samples)',
     licensed: 'Contains Licensed Samples / Loops',
-    certTitle: 'Sample License Certificate Verification',
-    certUpload: 'Upload certificate (.pdf, .json, .png, .jpg)',
-    certValid: 'Attach Valid Splice License (#SPL-94821)',
-    certBad: 'Attach Mismatched / Expired License',
-    licensor: 'Licensor',
+    certTitle: 'Artist License Receipt / Certificate Copy',
+    declTitle: 'Artist Declaration (Submitted with Track)',
+    declReadOnly: 'Read-only: only the Artist can change the declaration and receipt, when submitting the track.',
+    badge: { original: '100% Original · No 3rd-party samples declared', licensed: 'Contains Declared Licensed Samples' },
+    originalNote: 'The artist declared this track 100% original. Run the forensic scan to verify there are no undeclared samples.',
+    licensedNote: 'The artist declared licensed samples and attached the proof below. The scan checks that the detected sample matches the receipt.',
+    missingProof: 'Missing license proof — Artist declared samples, but attached no certificate/receipt copy.',
+    fileName: 'File name',
+    issuer: 'Issuer',
+    uploaded: 'Uploaded',
+    viewReceipt: 'View Receipt Copy',
+    downloadReceipt: 'Download Copy (.pdf / .json)',
+    close: 'Close',
+    verdict: {
+      original: "CLEARED — Verified Clean · Matches Artist's 100% Original Declaration",
+      licensed: (id: string) => `CLEARED WITH LICENSE — Sample Declared & Receipt Verified (#${id})`,
+      undeclared: "FLAGGED — UNDECLARED SAMPLE DETECTED · Contradicts Artist's 100% Original Declaration",
+      invalid: 'FLAGGED — Missing or invalid license for the detected sample',
+      noSample: 'CLEARED — No sample detected (the declaration listed licensed samples)',
+    },
     pack: 'Pack / Sample',
     licenseId: 'License ID',
     licensee: 'Licensee',
@@ -157,7 +187,8 @@ const S = {
     } as Record<string, string>,
     run: 'Run forensic scan',
     running: 'Analysing stems…',
-    pickDeclaration: 'Pick a declaration before scanning.',
+    ready: 'Ready for scanning · Local reference DB loaded',
+    lastScan: (n: number) => `Last scan: score ${n}/100`,
     noStems: 'This track has no 4 separate stem files; upload the full package from “Upload Demo”.',
     error: 'The audio files could not be decoded.',
     score: 'Human Authorship & Clearance Score',
@@ -214,10 +245,9 @@ async function fetchMono(url: string) {
   return { bytes, sha, samples: monoSum(Array.from({ length: buf.numberOfChannels }, (_, c) => buf.getChannelData(c))) };
 }
 
-const demoCert = (track: PitchSubmission, valid: boolean): LicenseCertificate =>
-  valid
-    ? { fileName: 'splice-license-SPL-94821.json', licensor: 'Splice Sounds', pack: 'Midnight Noir Vocal Pack', licenseId: 'SPL-94821', licensee: track.creatorName, entity: track.entityType, expires: '2027-12-31', readable: true }
-    : { fileName: 'splice-license-SPL-11873.json', licensor: 'Splice Sounds', pack: 'Midnight Noir Vocal Pack', licenseId: 'SPL-11873', licensee: 'Unknown Beats SRL', entity: 'SRL', expires: '2025-06-30', readable: true };
+// The label's downloadable copy of a receipt whose original file is gone (seeded, or uploaded in an earlier session).
+const receiptJson = (track: PitchSubmission, r: LicenseReceipt) =>
+  JSON.stringify({ type: 'ClearVault License Receipt Copy', track: track.title, submittedBy: `${track.creatorName} · ${track.entityType}`, ...r, url: undefined }, null, 2);
 
 export function DecisionControls({ onDecide }: { onDecide: (action: 'approve' | 'hold', reason: string) => void }) {
   const s = useForensicStrings();
@@ -292,8 +322,12 @@ export default function SampleForensicsPanel({
   runSignal?: number;
 }) {
   const s = useForensicStrings();
-  const [declaration, setDeclaration] = useState<'original' | 'licensed' | null>(record?.declaration ?? null);
-  const [cert, setCert] = useState<(LicenseCertificate & CertificateCheck) | undefined>(record?.cert);
+  // Declaration and receipt come from the artist's submission: the label only audits them.
+  const declaration = track.sampleDeclaration ?? 'original';
+  const receipt = declaration === 'licensed' ? track.licenseReceipt : undefined;
+  const cert: (LicenseCertificate & CertificateCheck) | undefined = receipt && { ...receipt, ...checkCertificate(receipt, { name: track.creatorName, entity: track.entityType }) };
+  const [viewing, setViewing] = useState(false);
+  const closeRef = useRef<HTMLButtonElement>(null);
   const [state, setState] = useState<'idle' | 'busy' | 'error'>('idle');
   const [playing, setPlaying] = useState<{ kind: StemKind; side: 'A' | 'B' } | null>(null);
   const audio = useRef(new Map<string, Float32Array>());
@@ -330,15 +364,28 @@ export default function SampleForensicsPanel({
     [],
   );
 
-  const attach = (c: LicenseCertificate) => setCert({ ...c, ...checkCertificate(c, { name: track.creatorName, entity: track.entityType }) });
-  const onCertFile = async (e: ChangeEvent<HTMLInputElement>) => {
-    const f = e.target.files?.[0];
-    e.target.value = '';
-    if (f) attach(await readCertificate(f));
+  useEffect(() => {
+    if (!viewing) return;
+    closeRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setViewing(false);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [viewing]);
+
+  // The original upload while its object URL lives, else a JSON copy of the receipt fields and hash.
+  const downloadReceipt = async () => {
+    if (!receipt) return;
+    const original = receipt.url ? await fetch(receipt.url).then((r) => r.blob(), () => null) : null;
+    const url = URL.createObjectURL(original ?? new Blob([receiptJson(track, receipt)], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = original ? receipt.fileName : `${receipt.fileName.replace(/\.[^.]+$/, '')}.copy.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const scan = async () => {
-    if (!declaration || !files || !track.audioUrl) return;
+    if (!files || !track.audioUrl) return;
     setState('busy');
     try {
       const [master, refs, ...stems] = await Promise.all([
@@ -375,7 +422,7 @@ export default function SampleForensicsPanel({
         at: Date.now(),
         ai,
         declaration,
-        cert: declaration === 'licensed' ? cert : undefined,
+        cert,
         masterSha: master.sha,
         nullDb,
         stems: results,
@@ -437,6 +484,18 @@ export default function SampleForensicsPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only a new signal triggers a scan
   }, [runSignal]);
 
+  // What the scan found, read against what the artist declared when the scan ran.
+  const verdict = !record
+    ? null
+    : record.unlicensed > 0
+      ? record.declaration === 'original'
+        ? 'undeclared'
+        : 'invalid'
+      : record.stems.some((st) => st.licensed)
+        ? 'licensed'
+        : record.declaration === 'original'
+          ? 'original'
+          : 'noSample';
   const verdictLabel = (st: ForensicStem) => (st.licensed ? s.v.licensed : s.v[st.match.verdict]);
   const verdictTone = (st: ForensicStem) =>
     st.licensed || st.match.verdict === 'clear'
@@ -446,8 +505,8 @@ export default function SampleForensicsPanel({
         : 'border-rose-500/25 bg-rose-500/10 text-rose-300';
 
   return (
-    <section aria-labelledby="forensics-title" className={`${CARD} mx-6 mt-6`}>
-      <div className="flex flex-wrap items-start justify-between gap-4">
+    <section aria-labelledby="forensics-title" className={CARD}>
+      <div className="space-y-3">
         <div className="min-w-0">
           <h2 id="forensics-title" className="text-lg font-bold tracking-tight text-white">
             {s.title}
@@ -472,74 +531,104 @@ export default function SampleForensicsPanel({
         </div>
       </div>
 
-      <div className="mt-5 grid gap-5 lg:grid-cols-[minmax(0,360px)_minmax(0,1fr)]">
-        <div className="space-y-4">
-          <fieldset className="space-y-2">
-            <legend className="text-xs font-semibold text-zinc-200">{s.declaration}</legend>
-            {(['original', 'licensed'] as const).map((d) => (
-              <label key={d} className={`flex cursor-pointer items-start gap-2 rounded-xl border p-3 text-xs ${declaration === d ? 'border-[#2563EB]/60 bg-[#2563EB]/10 text-white' : 'border-white/[0.08] text-zinc-300'}`}>
-                <input type="radio" name={`decl-${track.id}`} checked={declaration === d} onChange={() => setDeclaration(d)} className="mt-0.5 accent-[#2563EB]" />
-                {s[d]}
-              </label>
-            ))}
-          </fieldset>
+      <div className="mt-5 space-y-5">
+        <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
+        <div className="min-w-0 space-y-4 lg:max-w-xl lg:flex-1">
+          <section aria-label={s.declTitle} className="space-y-2 rounded-xl border border-white/[0.08] bg-[#121214] p-3">
+            <p className="text-xs font-semibold text-zinc-200">{s.declTitle}</p>
+            <span
+              className={`inline-block rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${declaration === 'original' ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300' : 'border-[#2563EB]/40 bg-[#2563EB]/15 text-blue-200'}`}
+            >
+              {s.badge[declaration]}
+            </span>
+            <p className="text-[11px] text-zinc-500">{s[declaration]}</p>
+            {declaration === 'original' && <p className="text-xs text-zinc-300">{s.originalNote}</p>}
+            {declaration === 'licensed' && receipt && <p className="text-xs text-zinc-300">{s.licensedNote}</p>}
+            {declaration === 'licensed' && !receipt && (
+              <p role="alert" className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                {s.missingProof}
+              </p>
+            )}
+            <p className="text-[11px] text-zinc-500">{s.declReadOnly}</p>
+          </section>
 
-          {declaration === 'licensed' && (
-            <div className="cv-fade space-y-2 rounded-xl border border-white/[0.08] bg-[#121214] p-3">
-              <p className="text-xs font-semibold text-zinc-200">{s.certTitle}</p>
-              <label className={`${BTN} inline-block cursor-pointer focus-within:ring-2 focus-within:ring-[#2563EB]`}>
-                {s.certUpload}
-                <input type="file" accept=".pdf,.json,.png,.jpg,.jpeg" className="sr-only" onChange={(e) => void onCertFile(e)} />
-              </label>
-              <div className="flex flex-wrap gap-1.5">
-                <button type="button" onClick={() => attach(demoCert(track, true))} className={BTN}>
-                  {s.certValid}
+          {receipt && cert && (
+            <section aria-label={s.certTitle} className="cv-fade space-y-2 rounded-xl border border-white/[0.08] bg-[#121214] p-3 text-xs">
+              <p className="font-semibold text-zinc-200">{s.certTitle}</p>
+              <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
+                {(
+                  [
+                    [s.fileName, receipt.fileName],
+                    [s.licenseId, receipt.licenseId && `#${receipt.licenseId}`],
+                    [s.issuer, receipt.licensor],
+                    [s.pack, receipt.pack],
+                    [s.licensee, `${receipt.licensee}${receipt.entity ? ` · ${receipt.entity}` : ''}`],
+                    [s.expires, receipt.expires ?? ''],
+                    ['SHA-256', receipt.sha256],
+                    [s.uploaded, new Date(receipt.uploadedAt).toLocaleString()],
+                  ] as const
+                ).map(([k, v]) => (
+                  <div key={k} className="contents">
+                    <dt className="text-zinc-500">{k}</dt>
+                    <dd className={`text-zinc-200 tabular-nums ${k === 'SHA-256' ? 'font-mono text-[10px] break-all' : '[overflow-wrap:anywhere]'}`}>{v || '—'}</dd>
+                  </div>
+                ))}
+              </dl>
+              {cert.valid ? (
+                <p className="text-emerald-300">✓ {s.certOk}</p>
+              ) : (
+                <ul role="alert" className="space-y-0.5 text-amber-300">
+                  {cert.problems.map((p) => (
+                    <li key={p}>⚠ {s.problem[p]}</li>
+                  ))}
+                </ul>
+              )}
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                <button type="button" onClick={() => setViewing(true)} className={`${BTN} inline-flex items-center gap-1`}>
+                  <Eye className="size-3" />
+                  {s.viewReceipt}
                 </button>
-                <button type="button" onClick={() => attach(demoCert(track, false))} className={BTN}>
-                  {s.certBad}
+                <button type="button" onClick={() => void downloadReceipt()} className={`${BTN} inline-flex items-center gap-1`}>
+                  <Download className="size-3" />
+                  {s.downloadReceipt}
                 </button>
               </div>
-              {cert && (
-                <div className="space-y-1.5 text-xs">
-                  <p className="font-mono text-[11px] break-all text-zinc-400">{cert.fileName}</p>
-                  {cert.readable && (
-                    <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
-                      {(
-                        [
-                          [s.licensor, cert.licensor],
-                          [s.pack, cert.pack],
-                          [s.licenseId, cert.licenseId],
-                          [s.licensee, `${cert.licensee}${cert.entity ? ` · ${cert.entity}` : ''}`],
-                          [s.expires, cert.expires ?? '—'],
-                        ] as const
-                      ).map(([k, v]) => (
-                        <div key={k} className="contents">
-                          <dt className="text-zinc-500">{k}</dt>
-                          <dd className="text-zinc-200 tabular-nums">{v || '—'}</dd>
-                        </div>
-                      ))}
-                    </dl>
-                  )}
-                  {cert.valid ? (
-                    <p className="text-emerald-300">✓ {s.certOk}</p>
-                  ) : (
-                    <ul role="alert" className="space-y-0.5 text-amber-300">
-                      {cert.problems.map((p) => (
-                        <li key={p}>⚠ {s.problem[p]}</li>
-                      ))}
-                    </ul>
-                  )}
+            </section>
+          )}
+
+          {viewing && receipt && (
+            <div role="dialog" aria-modal="true" aria-label={s.certTitle} className="fixed inset-0 z-50 flex items-center justify-center p-6">
+              <button type="button" aria-label={s.close} tabIndex={-1} onClick={() => setViewing(false)} className="absolute inset-0 cursor-default bg-black/70" />
+              <div className={`${CARD} relative max-h-[85vh] w-full max-w-2xl space-y-3 overflow-auto`}>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-white">{s.certTitle}</p>
+                    <p className="font-mono text-[11px] break-all text-zinc-400">{receipt.fileName}</p>
+                  </div>
+                  <button ref={closeRef} type="button" onClick={() => setViewing(false)} className={BTN}>
+                    {s.close}
+                  </button>
                 </div>
-              )}
+                {receipt.url && /\.(png|jpe?g|webp)$/i.test(receipt.fileName) ? (
+                  <img src={receipt.url} alt={receipt.fileName} className="max-h-[60vh] rounded-lg" />
+                ) : receipt.url && /\.pdf$/i.test(receipt.fileName) ? (
+                  <iframe src={receipt.url} title={receipt.fileName} className="h-[60vh] w-full rounded-lg bg-white" />
+                ) : (
+                  <pre className="rounded-lg border border-white/[0.08] bg-[#121214] p-3 font-mono text-[11px] break-all whitespace-pre-wrap text-zinc-300">{receiptJson(track, receipt)}</pre>
+                )}
+              </div>
             </div>
           )}
 
-          <button type="button" onClick={() => void scan()} disabled={!declaration || !files || state === 'busy'} className={`${COBALT} w-full`}>
+        </div>
+        <div className="flex shrink-0 flex-col items-start gap-1.5 lg:items-end lg:text-right">
+          <button type="button" onClick={() => void scan()} disabled={!files || state === 'busy'} className="rounded-lg bg-[#2563EB] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-40">
             {state === 'busy' ? s.running : s.run}
           </button>
-          {!declaration && <p className="text-xs text-zinc-500">{s.pickDeclaration}</p>}
-          {!files && <p className="text-xs text-amber-300">{s.noStems}</p>}
+          <p role="status" className="text-xs text-zinc-500 tabular-nums">{state === 'busy' ? s.running : record ? s.lastScan(record.score) : s.ready}</p>
+          {!files && <p className="max-w-xs text-xs text-amber-300">{s.noStems}</p>}
           {state === 'error' && <p className="text-xs text-rose-400">{s.error}</p>}
+        </div>
         </div>
 
         {record && (
@@ -563,6 +652,14 @@ export default function SampleForensicsPanel({
                 </span>
               )}
             </div>
+            {verdict && (
+              <p
+                role="status"
+                className={`rounded-xl border px-3 py-2 text-xs font-semibold ${verdict === 'undeclared' || verdict === 'invalid' ? 'border-rose-500/30 bg-rose-500/10 text-rose-200' : 'border-emerald-500/25 bg-emerald-500/10 text-emerald-200'}`}
+              >
+                {verdict === 'licensed' ? s.verdict.licensed(record.cert?.licenseId ?? '') : s.verdict[verdict]}
+              </p>
+            )}
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="rounded-xl border border-white/[0.08] bg-[#121214] p-3">

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type DragEvent } from 'react';
+import { useEffect, useId, useRef, useState, type DragEvent } from 'react';
 import type { AudioEngineProps, PitchSubmission, StemTrack } from '../types';
 
 const BARS = 32;
@@ -30,7 +30,70 @@ const KBD = 'rounded border border-white/10 bg-white/[0.06] px-1.5 py-0.5 font-m
 const ownsKeys = (t: EventTarget | null) =>
   t instanceof HTMLElement && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName) || t.closest('dialog') !== null);
 
-const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+export const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+
+const seedOf = (seed: string) => [...seed].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7) >>> 0;
+
+/** Local square cover art (no network): a cobalt gradient with seeded rings, stable per id. */
+export function Artwork({ seed, className = 'size-14 rounded-lg' }: { seed: string; className?: string }) {
+  const id = useId();
+  const h = seedOf(seed);
+  return (
+    <svg aria-hidden="true" viewBox="0 0 56 56" className={`shrink-0 ring-1 ring-white/10 ${className}`}>
+      <defs>
+        <linearGradient id={id} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor={['#1E3A8A', '#1E293B', '#172554', '#1D4ED8'][h % 4]} />
+          <stop offset="1" stopColor="#0B0D12" />
+        </linearGradient>
+      </defs>
+      <rect width="56" height="56" fill={`url(#${id})`} />
+      {[0, 1, 2].map((i) => (
+        <circle key={i} cx={12 + ((h >>> (i * 4)) % 32)} cy={12 + ((h >>> (i * 4 + 2)) % 32)} r={7 + i * 7} fill="none" stroke="#3B82F6" strokeOpacity={0.55 - i * 0.15} strokeWidth="1.5" />
+      ))}
+      <rect x="8" y={40 - (h % 9)} width="40" height="1.5" fill="#60A5FA" fillOpacity="0.35" />
+    </svg>
+  );
+}
+
+/** Stable per-track bar heights for seek waveforms, seeded from the track hash so rows never reshuffle. */
+export const waveform = (seed: string, bars = 90) => {
+  let x = [...seed].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7) >>> 0 || 1;
+  return Array.from({ length: bars }, (_, i) => {
+    x = (x * 1103515245 + 12345) >>> 0;
+    const swell = 0.55 + 0.45 * Math.sin((i / bars) * Math.PI * 3);
+    return Math.round(20 + 80 * swell * (0.45 + ((x >>> 16) % 1000) / 1800));
+  });
+};
+
+// Duration from the file's metadata, cached per URL, so every row shows it before it is played.
+const durations = new Map<string, number>();
+export function useDuration(url?: string) {
+  const [d, setD] = useState(() => (url && durations.get(url)) || 0);
+  useEffect(() => {
+    if (!url || durations.has(url)) return;
+    const a = new Audio();
+    a.preload = 'metadata';
+    a.onloadedmetadata = () => {
+      if (!Number.isFinite(a.duration)) return;
+      durations.set(url, a.duration);
+      setD(a.duration);
+    };
+    a.src = url;
+    return () => {
+      a.onloadedmetadata = null;
+    };
+  }, [url]);
+  return d;
+}
+
+const MINI_BARS = 20;
+const miniWave = (seed: string) => {
+  let x = seedOf(seed) || 1;
+  return Array.from({ length: MINI_BARS }, () => {
+    x = (x * 1103515245 + 12345) >>> 0;
+    return 30 + ((x >>> 16) % 70);
+  });
+};
 
 const isAudible = (stems: StemTrack[]) => {
   const solo = stems.some((s) => s.solo);
@@ -833,14 +896,22 @@ function Deck({
           Space
         </kbd>
 
-        <div className="w-52 min-w-0 shrink-0">
-          <p className="break-words text-sm font-bold text-white">{track.title}</p>
-          <p className="break-words text-xs text-blue-400">
-            {track.creatorName} · <span className="tabular-nums">{track.bpm} BPM</span> · {MODE_LABEL[mode]}
-          </p>
+        <div className="flex w-64 min-w-0 shrink-0 items-center gap-2.5">
+          <Artwork seed={track.id} className="size-9 rounded-md" />
+          <div className="min-w-0">
+            <p className="break-words text-sm font-bold text-white">{track.title}</p>
+            <p className="break-words text-xs text-blue-400">
+              {track.creatorName} · <span className="tabular-nums">{track.bpm} BPM</span> · {MODE_LABEL[mode]}
+            </p>
+          </div>
         </div>
 
         <div className="flex min-w-48 flex-1 items-center gap-3 text-xs text-zinc-400 tabular-nums">
+          <span aria-hidden="true" className="hidden h-5 w-16 shrink-0 items-center gap-px lg:flex">
+            {miniWave(track.sha256Hash).map((h, i) => (
+              <span key={i} style={{ height: `${h}%` }} className={`flex-1 rounded-[1px] ${duration && i / MINI_BARS < position / duration ? 'bg-[#3B82F6]' : 'bg-white/20'}`} />
+            ))}
+          </span>
           <span className="w-10 text-right">{fmt(position)}</span>
           <input
             type="range"
